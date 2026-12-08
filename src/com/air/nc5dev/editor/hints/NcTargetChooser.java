@@ -38,22 +38,38 @@ public final class NcTargetChooser {
      */
     public static final class Target {
         private final VirtualFile file;
+        /**
+         * 原始路径。NCHOME 在项目外、文件没进 VFS 或路径在 jar 里时 file 可能为 null，
+         * 这时用 path 字符串兜底打开（ProjectUtil 的字符串重载会再解析一次，还找不到就用系统默认程序）。
+         */
+        private final String path;
         private final int row;
         private final int column;
         private final String title;
         private final String detail;
 
         public Target(@NotNull VirtualFile file, int row, int column, @NotNull String title, @Nullable String detail) {
+            this(file, file.getPath(), row, column, title, detail);
+        }
+
+        public Target(@Nullable VirtualFile file, @NotNull String path, int row, int column,
+                      @NotNull String title, @Nullable String detail) {
             this.file = file;
+            this.path = path;
             this.row = row;
             this.column = column;
             this.title = title;
             this.detail = detail;
         }
 
-        @NotNull
+        @Nullable
         public VirtualFile getFile() {
             return file;
+        }
+
+        @NotNull
+        public String getPath() {
+            return path;
         }
 
         public int getRow() {
@@ -89,6 +105,8 @@ public final class NcTargetChooser {
             return;
         }
         if (CollUtil.isEmpty(targets)) {
+            // 以前只写 infoAndHide 静默日志，用户点了完全看不到反馈 → 误以为"点击没反应"
+            ProjectUtil.errorNotification("没有找到可跳转的目标文件，请检查 NC Home 路径配置。", project);
             LogUtil.infoAndHide("没有找到可跳转的目标文件。");
             return;
         }
@@ -108,10 +126,25 @@ public final class NcTargetChooser {
     }
 
     public static void open(@Nullable Project project, @Nullable Target target) {
-        if (project == null || project.isDisposed() || target == null || target.getFile() == null) {
+        if (project == null || project.isDisposed() || target == null) {
             return;
         }
-        ProjectUtil.openFile(project, target.getFile(), target.getRow(), target.getColumn());
+        VirtualFile file = target.getFile();
+        if (file != null && file.isValid()) {
+            ProjectUtil.openFile(project, file, target.getRow(), target.getColumn());
+            return;
+        }
+        // file 解析不到（NCHOME 在项目外、文件未进 VFS、路径在 jar 里等）→
+        // 用原始路径兜底：字符串重载会再解析一次，还找不到就用系统默认程序打开，至少不会"点了没反应"
+        String path = target.getPath();
+        if (path != null && !path.isEmpty()) {
+            try {
+                ProjectUtil.openFile(project, path, target.getRow(), target.getColumn());
+            } catch (Throwable error) {
+                ProjectUtil.errorNotification("打开配置文件失败：" + path, project);
+                LogUtil.error(error.getMessage(), error);
+            }
+        }
     }
 
     private static ListCellRenderer<? super Target> renderer() {
@@ -122,7 +155,7 @@ public final class NcTargetChooser {
                 JLabel label = (JLabel) super.getListCellRendererComponent(list, value, index, isSelected, cellHasFocus);
                 if (value instanceof Target) {
                     label.setText(((Target) value).displayText());
-                    label.setToolTipText(((Target) value).getFile().getPath());
+                    label.setToolTipText(((Target) value).getPath());
                 }
                 return label;
             }

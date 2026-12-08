@@ -4,6 +4,7 @@ import com.intellij.ide.util.PropertiesComponent;
 import com.air.nc5dev.editor.bpf.model.*;
 import com.air.nc5dev.editor.bpf.util.BpfAttrs;
 import com.air.nc5dev.editor.bpf.util.BpfGeometry;
+import com.air.nc5dev.util.meta.consts.PropertyDataTypeEnum;
 import com.air.nc5dev.editor.common.CanvasSideRail;
 import com.air.nc5dev.editor.common.PickerItem;
 import com.air.nc5dev.editor.common.MetadataPublisher;
@@ -71,6 +72,7 @@ final class BpfWorkspace implements BpfContracts.Workspace {
             Map.entry("singleton", "单例"), Map.entry("transprop", "事务属性"),
             Map.entry("transKind", "事务传播"), Map.entry("logtype", "日志类型"),
             Map.entry("needlog", "记录日志"), Map.entry("methodException", "方法异常"),
+            Map.entry("isAuthorization", "授权"),
             Map.entry("defclassname", "返回类型类名"), Map.entry("paramdefclassname", "参数类型类名"),
             Map.entry("paramTypeForLog", "日志参数类型"));
 
@@ -156,15 +158,24 @@ final class BpfWorkspace implements BpfContracts.Workspace {
     private final JLabel status = new JLabel();
     private final Diagram diagram = new Diagram();
     private final JButton zoom = new JButton("100% ▾");
+    /** 工具栏与画板右键菜单共用的动作列表（JRebel：在构造器内初始化）。 */
+    private final List<CanvasAction> canvasActions;
     private final BpfInterfaceView interfaceView;
     private final Properties properties = new Properties();
     private final JBTable table = new JBTable(properties) {
         @Override public TableCellEditor getCellEditor(int row, int column) {
             String key = properties.keys.get(convertRowIndexToModel(row));
-            String[] choices = BOOLEANS.contains(key) ? new String[]{"true", "false"} : options(key);
+            if (column == 1 && BOOLEANS.contains(key) && selection != null) {
+                // 布尔属性（含业务操作授权列）用复选框编辑，与官方表格一致；
+                // 预先读入当前值，避免 DefaultCellEditor 对字符串初值不勾选。
+                JCheckBox check = new JCheckBox();
+                check.setSelected(Boolean.parseBoolean(selection.attr(key)));
+                return new DefaultCellEditor(check);
+            }
+            String[] choices = options(key);
             if (column != 1 || choices == null || selection == null) return super.getCellEditor(row, column);
             ComboBox<String> box = new ComboBox<>(choices);
-            String current = BOOLEANS.contains(key) ? selection.attr(key) : optionDisplay(key, selection.attr(key));
+            String current = optionDisplay(key, selection.attr(key));
             if (java.util.Arrays.stream(choices).noneMatch(current::equals)) box.addItem(current);
             return new DefaultCellEditor(box);
         }
@@ -211,43 +222,33 @@ final class BpfWorkspace implements BpfContracts.Workspace {
                 owner -> addChild(owner, BpfNodeKind.OPERATION), method -> addChild(method, BpfNodeKind.PARAMETER),
                 this::addImplementation, this::remove, this::move,
                 this::businessOperationItems, this::applyBusinessOperations);
-        JPanel toolbar = new JPanel(new FlowLayout(FlowLayout.LEADING));
-        button(toolbar, "新增业务操作", () -> add(BpfNodeKind.BUSIOPERATION));
-        button(toolbar, "新增操作接口", () -> add(BpfNodeKind.OPINTERFACE));
-        button(toolbar, "新增方法", () -> add(BpfNodeKind.OPERATION));
-        button(toolbar, "新增参数", () -> add(BpfNodeKind.PARAMETER));
-        button(toolbar, "关联方法", this::link);
-        button(toolbar, "删除", this::remove);
-        button(toolbar, "参数上移", () -> move(true));
-        button(toolbar, "参数下移", () -> move(false));
-        button(toolbar, "撤销", () -> restore(undo, redo));
-        button(toolbar, "重做", () -> restore(redo, undo));
-        button(toolbar, "复制 BPF 文件…", () -> BpfFileActions.duplicate(project, file));
-        JButton restoreLayout = new JButton("恢复默认布局");
-        restoreLayout.setToolTipText("恢复四块面板的默认比例、展开状态与停靠布局");
-        restoreLayout.addActionListener(event -> resetLayout());
-        toolbar.add(restoreLayout);
+        // 工具栏与画板右键菜单共用同一批动作，避免两处逻辑漂移；
+        // 工具栏用可换行布局，窄窗口下按钮自动折行，末尾的「发布元数据…」不再被裁掉。
+        canvasActions = new ArrayList<>();
+        canvasActions.add(new CanvasAction("新增业务操作", "在画板新建一个业务操作节点", () -> add(BpfNodeKind.BUSIOPERATION)));
+        canvasActions.add(new CanvasAction("新增操作接口", "在画板新建一个操作接口节点", () -> add(BpfNodeKind.OPINTERFACE)));
+        canvasActions.add(new CanvasAction("新增方法", "在选中的操作接口下新增方法", () -> add(BpfNodeKind.OPERATION)));
+        canvasActions.add(new CanvasAction("新增参数", "在选中的方法下新增参数", () -> add(BpfNodeKind.PARAMETER)));
+        canvasActions.add(new CanvasAction("关联方法", "把选中的业务操作关联到方法", this::link));
+        canvasActions.add(new CanvasAction("删除", "删除选中的节点或关联", this::remove));
+        canvasActions.add(new CanvasAction("参数上移", "把选中的参数上移一行", () -> move(true)));
+        canvasActions.add(new CanvasAction("参数下移", "把选中的参数下移一行", () -> move(false)));
+        canvasActions.add(new CanvasAction("撤销", "撤销上一步编辑", () -> restore(undo, redo)));
+        canvasActions.add(new CanvasAction("重做", "重做上一步撤销", () -> restore(redo, undo)));
+        canvasActions.add(new CanvasAction("复制 BPF 文件…", "从当前 BPF 创建独立副本", () -> BpfFileActions.duplicate(project, file)));
+        canvasActions.add(new CanvasAction("恢复默认布局", "恢复四块面板的默认比例、展开状态与停靠布局", this::resetLayout));
+        canvasActions.add(new CanvasAction("发布元数据…", "把当前 BPF 按官方逻辑发布到数据库", this::publishMetadata));
+
+        JPanel toolbar = new JPanel(new WrapLayout(FlowLayout.LEADING));
+        for (CanvasAction action : canvasActions) {
+            JButton button = new JButton(action.label);
+            button.setToolTipText(action.tooltip);
+            button.addActionListener(event -> action.run.run());
+            toolbar.add(button);
+        }
         zoom.setToolTipText("Ctrl + 滚轮缩放，拖动空白处平移画板");
-        zoom.addActionListener(event -> {
-            JPopupMenu presets = new JPopupMenu();
-            for (int percent : new int[]{25, 50, 75, 100, 125, 150, 200, 300, 500}) {
-                JMenuItem item = new JMenuItem(percent + "%");
-                item.addActionListener(click -> diagram.setZoom(percent));
-                presets.add(item);
-            }
-            presets.show(zoom, 0, zoom.getHeight());
-        });
+        zoom.addActionListener(event -> showZoomMenu(zoom));
         toolbar.add(zoom);
-        button(toolbar, "发布元数据…", () -> {
-            if (!commitCell()) return;
-            List<String> errors = validate();
-            if (!errors.isEmpty()) {
-                Messages.showErrorDialog(project, String.join("\n", errors), "BPF 发布校验");
-                return;
-            }
-            MetadataPublisher.publishBusinessModel(project, file, model.component().label(),
-                    () -> !disposed && !project.isDisposed() && file.isValid(), this::isDirty, status::setText);
-        });
         panel.add(toolbar, BorderLayout.NORTH);
         panel.add(buildCanvasLayout(), BorderLayout.CENTER);
         panel.add(status, BorderLayout.SOUTH);
@@ -443,8 +444,9 @@ final class BpfWorkspace implements BpfContracts.Workspace {
         if (splitSplitter.getSecondComponent() != navigationPanel) {
             splitSplitter.setSecondComponent(navigationPanel);
         }
-        if (canvasPanel.getLayoutComponent(BorderLayout.CENTER) != splitSplitter) {
-            Component detached = canvasPanel.getLayoutComponent(BorderLayout.CENTER);
+        BorderLayout canvasLayout = (BorderLayout) canvasPanel.getLayout();
+        if (canvasLayout.getLayoutComponent(BorderLayout.CENTER) != splitSplitter) {
+            Component detached = canvasLayout.getLayoutComponent(BorderLayout.CENTER);
             if (detached != null) {
                 canvasPanel.remove(detached);
             }
@@ -516,6 +518,110 @@ final class BpfWorkspace implements BpfContracts.Workspace {
         JButton button = new JButton(text);
         button.addActionListener(event -> run.run());
         panel.add(button);
+    }
+
+    /** 发布当前 BPF 到数据库（工具栏与右键菜单共用，校验逻辑只此一份）。 */
+    private void publishMetadata() {
+        if (!commitCell()) return;
+        List<String> errors = validate();
+        if (!errors.isEmpty()) {
+            Messages.showErrorDialog(project, String.join("\n", errors), "BPF 发布校验");
+            return;
+        }
+        MetadataPublisher.publishBusinessModel(project, file, model.component().label(),
+                () -> !disposed && !project.isDisposed() && file.isValid(), this::isDirty, status::setText);
+    }
+
+    /** 缩放预设菜单，工具栏的缩放按钮与右键菜单共用。 */
+    private void showZoomMenu(java.awt.Component anchor) {
+        JPopupMenu presets = new JPopupMenu();
+        for (int percent : new int[]{25, 50, 75, 100, 125, 150, 200, 300, 500}) {
+            JMenuItem item = new JMenuItem(percent + "%");
+            item.addActionListener(click -> diagram.setZoom(percent));
+            presets.add(item);
+        }
+        presets.show(anchor, 0, anchor.getHeight());
+    }
+
+    /** 画板右键菜单：工具栏的全部动作 + 缩放子菜单。 */
+    private JPopupMenu buildCanvasPopupMenu() {
+        JPopupMenu menu = new JPopupMenu();
+        for (CanvasAction action : canvasActions) {
+            JMenuItem item = new JMenuItem(action.label);
+            item.setToolTipText(action.tooltip);
+            item.addActionListener(event -> action.run.run());
+            menu.add(item);
+        }
+        menu.addSeparator();
+        JMenu zoomMenu = new JMenu("缩放");
+        for (int percent : new int[]{25, 50, 75, 100, 125, 150, 200, 300, 500}) {
+            JMenuItem item = new JMenuItem(percent + "%");
+            item.addActionListener(click -> diagram.setZoom(percent));
+            zoomMenu.add(item);
+        }
+        menu.add(zoomMenu);
+        return menu;
+    }
+
+    /** 工具栏与右键菜单共用的一个动作定义。 */
+    private static final class CanvasAction {
+        final String label;
+        final String tooltip;
+        final Runnable run;
+
+        CanvasAction(String label, String tooltip, Runnable run) {
+            this.label = label;
+            this.tooltip = tooltip;
+            this.run = run;
+        }
+    }
+
+    /** 可自动换行的 FlowLayout：窄窗口下按钮折到下一行，避免末尾按钮被裁掉。纯 JDK 实现。 */
+    private static final class WrapLayout extends FlowLayout {
+        WrapLayout(int align) {
+            super(align, 4, 2);
+        }
+
+        @Override
+        public Dimension preferredLayoutSize(Container target) {
+            return layoutSize(target, true);
+        }
+
+        @Override
+        public Dimension minimumLayoutSize(Container target) {
+            return layoutSize(target, false);
+        }
+
+        private Dimension layoutSize(Container target, boolean preferred) {
+            synchronized (target.getTreeLock()) {
+                Insets insets = target.getInsets();
+                int maxWidth = target.getWidth() - insets.left - insets.right;
+                if (maxWidth <= 0) {
+                    maxWidth = target.getPreferredSize().width;
+                }
+                int shown = 0;
+                int rowWidth = 0;
+                int rowHeight = 0;
+                int totalHeight = 0;
+                for (int i = 0; i < target.getComponentCount(); i++) {
+                    java.awt.Component c = target.getComponent(i);
+                    if (!c.isVisible()) continue;
+                    Dimension d = preferred ? c.getPreferredSize() : c.getMinimumSize();
+                    if (shown > 0 && rowWidth + d.width > maxWidth) {
+                        totalHeight += rowHeight + getVgap();
+                        rowWidth = 0;
+                        rowHeight = 0;
+                        shown = 0;
+                    }
+                    rowWidth += d.width + getHgap();
+                    rowHeight = Math.max(rowHeight, d.height);
+                    shown++;
+                }
+                if (shown > 0) totalHeight += rowHeight;
+                return new Dimension(maxWidth + insets.left + insets.right,
+                        totalHeight + insets.top + insets.bottom);
+            }
+        }
     }
 
     private void refresh(BpfNode preferred) {
@@ -748,7 +854,20 @@ final class BpfWorkspace implements BpfContracts.Workspace {
 
     private void editField(BpfNode node, String key, String value) {
         String before = currentXml();
-        if (node.setAttr(key, value)) {
+        boolean changed;
+        if ("dataType".equalsIgnoreCase(key)) {
+            // 官方 setReturnType(Type)/setParaType(Type) 同时维护 dataType/typeName/typeDisplayName。
+            // 已知基本类型从 PropertyDataTypeEnum 补齐类型名与显示名；工程实体/自定义类型的
+            // 编辑器只回传单一标识，此时三属性写同一字符串，与官方常见情形一致。
+            String safe = value == null ? "" : value;
+            PropertyDataTypeEnum type = safe.isEmpty() ? null : PropertyDataTypeEnum.agest(safe, null);
+            changed = node.setAttr("dataType", safe);
+            changed |= node.setAttr("typeName", type == null ? safe : type.typeName);
+            changed |= node.setAttr("typeDisplayName", type == null ? safe : type.typeDisplayName);
+        } else {
+            changed = node.setAttr(key, value);
+        }
+        if (changed) {
             if (node.kind() == BpfNodeKind.NOTE && "displayName".equals(key)) {
                 var remark = node.element().element("remark");
                 if (remark == null) {
@@ -904,7 +1023,8 @@ final class BpfWorkspace implements BpfContracts.Workspace {
             keys.add("displayName");
             keys.add("description");
             if (selection instanceof BpfOpInterface) keys.addAll(List.of("fullClassName", "implClsName", "remote", "singleton", "transprop"));
-            if (selection instanceof BpfBusiOperation) keys.addAll(List.of("fullClassName", "dataType", "needlog", "logtype"));
+            // 官方 BusiOPTableModifier 中业务操作仅 authorization 列可编辑，补上该布尔属性。
+            if (selection instanceof BpfBusiOperation) keys.addAll(List.of("fullClassName", "dataType", "needlog", "logtype", "isAuthorization"));
             if (selection.kind() == BpfNodeKind.ACTIVITY) {
                 keys.addAll(List.of("fullClassName", "dataType", "visibility", "isAuthorization", "isService"));
             }
@@ -1021,6 +1141,27 @@ final class BpfWorkspace implements BpfContracts.Workspace {
                 }
             };
             addMouseListener(mouse);
+            // 右键菜单：包含工具栏全部动作，窄窗口下工具栏按钮被裁也能从这里访问。
+            addMouseListener(new MouseAdapter() {
+                @Override
+                public void mousePressed(MouseEvent event) {
+                    maybeShowPopup(event);
+                }
+
+                @Override
+                public void mouseReleased(MouseEvent event) {
+                    maybeShowPopup(event);
+                }
+
+                private void maybeShowPopup(MouseEvent event) {
+                    if (!event.isPopupTrigger()) return;
+                    select(graphNodes().stream()
+                            .filter(node -> bounds(node).contains(modelPoint(event.getPoint())))
+                            .reduce((first, last) -> last).orElse(null));
+                    JPopupMenu menu = buildCanvasPopupMenu();
+                    menu.show(event.getComponent(), event.getX(), event.getY());
+                }
+            });
             addMouseMotionListener(mouse);
             addMouseWheelListener(event -> {
                 if (event.isControlDown()) {

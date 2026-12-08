@@ -1,4 +1,4 @@
-package com.air.nc5dev.editor.bmf.publish.lcdp;
+package com.air.nc5dev.editor.bmf.publish.ncc;
 
 import com.air.nc5dev.editor.bmf.canvas.BmfCanvasDocument;
 import com.air.nc5dev.editor.bmf.ddl.BmfDdlDialect;
@@ -36,6 +36,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.*;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 import static com.air.nc5dev.editor.bmf.canvas.BmfCanvasDocument.attr;
@@ -193,7 +194,7 @@ public final class BmfLcdpDialog extends DialogWrapper {
         userDefCategory.setReferenceEnabled(false);
         userDefFeature.addItemListener(event -> userDefCategory.setReferenceEnabled(userDefFeature.isSelected()));
         init();
-        if (kind == BmfLcdpPlan.Kind.DESKTOP) {
+        if (kind == BmfLcdpPlan.Kind.DESKTOP || kind == BmfLcdpPlan.Kind.MOBILE) {
             javax.swing.SwingUtilities.invokeLater(() -> {
                 if (!isDisposed()) {
                     refreshOrganizationTypes();
@@ -205,7 +206,7 @@ public final class BmfLcdpDialog extends DialogWrapper {
             if (selected != null) {
                 dialect.setSelectedItem(selected);
             }
-            if (kind == BmfLcdpPlan.Kind.DESKTOP) {
+            if (kind == BmfLcdpPlan.Kind.DESKTOP || kind == BmfLcdpPlan.Kind.MOBILE) {
                 refreshOrganizationTypes();
             }
         });
@@ -234,12 +235,20 @@ public final class BmfLcdpDialog extends DialogWrapper {
                     .addLabeledComponent("上级菜单项", menuParent)
                     .addLabeledComponent("菜单项编码", menuCode)
                     .addLabeledComponent("菜单项名称", menuName);
+        } else if (kind == BmfLcdpPlan.Kind.MOBILE) {
+            // 官方移动代码定制同样要求 appcode/appname/appclass/orgtypecode/funtype，无菜单字段。
+            base.addLabeledComponent("应用分类", appCategory)
+                    .addLabeledComponent("应用注册模块", moduleCode)
+                    .addLabeledComponent("模块名", module)
+                    .addLabeledComponent("应用编码", code)
+                    .addLabeledComponent("应用名称", name)
+                    .addLabeledComponent("Java 包名", javaPackage)
+                    .addLabeledComponent("组织类型", orgType)
+                    .addLabeledComponent("功能点类型", functionType)
+                    .addLabeledComponent("单据类型编码（选填）", billType);
         } else {
             base.addLabeledComponent("模块名", module).addLabeledComponent("编码", code)
                     .addLabeledComponent("名称", name).addLabeledComponent("Java 包名", javaPackage);
-            if (kind == BmfLcdpPlan.Kind.MOBILE) {
-                base.addLabeledComponent("单据类型编码（选填）", billType);
-            }
         }
         tabs.addTab("基础配置", base.getPanel());
         FormBuilder page = FormBuilder.createFormBuilder().addLabeledComponent("类型", layout);
@@ -358,8 +367,27 @@ public final class BmfLcdpDialog extends DialogWrapper {
     }
 
     private void bindReferences() {
-        appCategory.bind(() -> applyReference(BmfLcdpReferences.Kind.APP_CATEGORY, "选择应用分类", appCategory,
-                choice -> moduleCode.setText(choice.scope)), () -> moduleCode.setText(""));
+        // 官方 DESKTOP 用 pc 应用分类树，MOBILE 用 queryCondition={type:'mobile'} 的移动分类树。
+        BmfLcdpReferences.Kind categoryKind = kind == BmfLcdpPlan.Kind.MOBILE
+                ? BmfLcdpReferences.Kind.MOBILE_APP_CATEGORY : BmfLcdpReferences.Kind.APP_CATEGORY;
+        appCategory.bind(() -> applyReference(categoryKind, "选择应用分类", appCategory,
+                choice -> {
+                    // 分组节点没有注册模块，不能覆盖已填好的模块编码；正常末级节点仍照原逻辑回填。
+                    if (!choice.scope.isEmpty()) {
+                        moduleCode.setText(choice.scope);
+                    }
+                }, choice -> {
+                    // dap_dapsystem 顶/二级是分组节点，官方参照中 isleaf=N，不能写回 appclass。
+                    if (choice.group) {
+                        Messages.showInfoMessage(project, "该节点是上级模块分组，请选择其下的具体应用分类", "选择应用分类");
+                        return false;
+                    }
+                    if (choice.scope.isEmpty() && moduleCode.getText().isBlank()) {
+                        Messages.showInfoMessage(project, "该分类未绑定模块，请先选择其下有模块的应用分类", "选择应用分类");
+                        return false;
+                    }
+                    return true;
+                }), () -> moduleCode.setText(""));
         menuParent.bind(() -> applyReference(BmfLcdpReferences.Kind.PARENT_MENU, "选择上级菜单项", menuParent,
                 choice -> {
                 }), () -> {
@@ -372,8 +400,15 @@ public final class BmfLcdpDialog extends DialogWrapper {
 
     private void applyReference(BmfLcdpReferences.Kind type, String title, BmfLcdpReferencePicker.Field field,
                                 Consumer<BmfLcdpReferences.Choice> selected) {
+        applyReference(type, title, field, selected, choice -> true);
+    }
+
+    /** 带选中校验的参照应用：校验不通过时字段保持原值，不触发写入回调。 */
+    private void applyReference(BmfLcdpReferences.Kind type, String title, BmfLcdpReferencePicker.Field field,
+                                Consumer<BmfLcdpReferences.Choice> selected,
+                                Predicate<BmfLcdpReferences.Choice> accepted) {
         var choice = chooseReference(type, title);
-        if (choice != null) {
+        if (choice != null && accepted.test(choice)) {
             field.setValue(choice.value, choice.label());
             selected.accept(choice);
         }
@@ -400,6 +435,7 @@ public final class BmfLcdpDialog extends DialogWrapper {
         }
         Map<String, BmfLcdpReferences.Choice> byItemKey = new LinkedHashMap<>();
         boolean tree = type == BmfLcdpReferences.Kind.APP_CATEGORY
+                || type == BmfLcdpReferences.Kind.MOBILE_APP_CATEGORY
                 || type == BmfLcdpReferences.Kind.PARENT_MENU;
         List<PickerItem> items = tree ? treeItems(choices, byItemKey) : flatItems(choices, byItemKey);
         if (items.isEmpty()) {
@@ -413,6 +449,7 @@ public final class BmfLcdpDialog extends DialogWrapper {
         BmfLcdpReferences.Choice selected = byItemKey.get(picked.key());
         if (selected == null) {
             // path 还原出的占位祖先节点只用于展开层级，不能作为最终写入值。
+            // 真实存在的中间层级节点（如「10 动态建模平台」）有自己的 Choice，仍可正常选中。
             Messages.showInfoMessage(project, "请选择具体的末级节点，上级分组不能作为参照值", title);
             return null;
         }
@@ -500,7 +537,9 @@ public final class BmfLcdpDialog extends DialogWrapper {
             String parentPath = parentPath(choice.path);
             String parentKey = parentPath == null ? null
                     : ensurePath(parentPath, byPath, itemKeys, pathKeys, items);
-            items.add(new PickerItem(key, choice.name.isEmpty() ? choice.code : choice.name,
+            // 与官方工具一致显示「编码 + 名称」（沿用 Choice.label() 的 " / " 分隔），
+            // 树节点不再只显示名称，避免编码信息丢失。
+            items.add(new PickerItem(key, choice.label(),
                     choice.path, key.equals(parentKey) ? null : parentKey));
         }
         return items;
@@ -635,6 +674,19 @@ public final class BmfLcdpDialog extends DialogWrapper {
 
     private static String fieldName(ComboBox<String> field) {
         return java.util.Objects.toString(field.getSelectedItem(), "");
+    }
+
+    /** 官方参照生成器 code 规则：rg{type}_{mainEntity}，type 为 0 表型/1 树型/2 树表型。 */
+    private String referenceCode() {
+        BmfLcdpPlan.Layout selected = (BmfLcdpPlan.Layout) layout.getSelectedItem();
+        int type = selected == BmfLcdpPlan.Layout.TREE_CARD ? 1
+                : selected == BmfLcdpPlan.Layout.TREE_GRID ? 2 : 0;
+        String entity = code.getText().trim();
+        if (entity.isBlank()) {
+            entity = name.getText().trim().replaceAll("[^A-Za-z0-9_]", "");
+        }
+        String generated = "rg" + type + "_" + entity;
+        return generated.matches("[A-Za-z0-9_]{1,50}") ? generated : "";
     }
 
     private JComponent officialHistoryPanel() {
@@ -783,6 +835,28 @@ public final class BmfLcdpDialog extends DialogWrapper {
             if (re != Messages.OK) {
                 return;
             }
+            if (kind == BmfLcdpPlan.Kind.REFERENCE) {
+                String generated = referenceCode();
+                if (!generated.isBlank()) {
+                    code.setText(generated);
+                }
+            }
+            if ((kind == BmfLcdpPlan.Kind.DESKTOP || kind == BmfLcdpPlan.Kind.MOBILE)
+                    && appCategory.getText().isBlank()) {
+                parameterError("请选择应用分类（appclass）", appCategory);
+                return;
+            }
+            if (kind == BmfLcdpPlan.Kind.DESKTOP
+                    && (menuParent.getText().isBlank() || menuCode.getText().isBlank()
+                        || menuName.getText().isBlank())) {
+                parameterError("请填写上级菜单项、菜单项编码（8-50 位字母数字）和菜单项名称", menuCode);
+                return;
+            }
+            if (kind == BmfLcdpPlan.Kind.MOBILE
+                    && (moduleCode.getText().isBlank() || organizationType().isBlank())) {
+                parameterError("请填写应用注册模块和组织类型", moduleCode);
+                return;
+            }
 
             String selectedBill = kind != BmfLcdpPlan.Kind.DESKTOP || billFeature.isSelected() ?
                     billType.getText().trim() : "";
@@ -927,6 +1001,8 @@ public final class BmfLcdpDialog extends DialogWrapper {
         private final Path frontend;
         private final Map<String, String> files;
         private final String target;
+        /** 本次发布脚本目录名（年_月_日_时_分_秒），与落盘目录一致。 */
+        private final String stamp;
 
         Preview(Project project, Path root, Path frontend, BmfLcdpPlan plan, boolean execute, NCDataSourceVO source,
                 boolean backup) {
@@ -934,6 +1010,7 @@ public final class BmfLcdpDialog extends DialogWrapper {
             this.project = project;
             this.root = root;
             this.frontend = frontend;
+            this.stamp = BmfLcdpPublish.scriptStamp(plan.generatedAt);
             target = execute ? DatabaseTargetPicker.label(source) + (backup ? " · 执行 SQL 前备份受影响表" : "") : "仅输出文件";
             files = new LinkedHashMap<>(plan.files);
             plan.extensions.forEach((path, content) -> {
@@ -949,12 +1026,12 @@ public final class BmfLcdpDialog extends DialogWrapper {
                 }
             });
             if (plan.ddl != null) {
-                files.put("script/<时间戳>/01-schema.sql", plan.ddl.script());
+                files.put("script/" + stamp + "/01-schema.sql", plan.ddl.script());
             }
             String register = BmfLcdpPublish.registrationSql(plan);
             if (!register.isBlank()) {
-                files.put("script/<时间戳>/02-register.sql", register);
-                files.put("script/<时间戳>/03-delete.sql", BmfLcdpPublish.deletionSql(plan));
+                files.put("script/" + stamp + "/02-register.sql", register);
+                files.put("script/" + stamp + "/03-delete.sql", BmfLcdpPublish.deletionSql(plan));
             }
             setTitle(plan.settings.kind() + " · 发布预览");
             setOKButtonText(execute ? "发布并执行 SQL" : "生成文件");
@@ -974,7 +1051,8 @@ public final class BmfLcdpDialog extends DialogWrapper {
                 String selected = paths.getSelectedValue();
                 content.setText(files.getOrDefault(selected, ""));
                 content.setCaretPosition(0);
-                diff.setEnabled(selected != null && !selected.contains("/<时间戳>/")
+                // 脚本文件是本次才生成的（目录名为真实时间戳），没有磁盘旧文件可比。
+                diff.setEnabled(selected != null && !selected.startsWith("script/")
                         && Files.isRegularFile(resolve(selected)));
             });
             diff.addActionListener(event -> {

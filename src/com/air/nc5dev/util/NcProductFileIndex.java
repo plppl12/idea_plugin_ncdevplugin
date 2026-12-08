@@ -9,14 +9,16 @@ import com.intellij.openapi.vfs.LocalFileSystem;
 import com.intellij.openapi.vfs.VirtualFile;
 
 import java.io.File;
-import java.util.ArrayList;
-import java.util.Collection;
-import java.util.LinkedHashSet;
+import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 「标品类」文件索引：项目源码里的某个文件，去 NCHOME 里找出它的标品副本。 <br>
- * .java 走全限定类名搜索（沿用旧逻辑），其它任意类型（js/css/xml/properties/jsp/upm ...） <br>
- * 以及算不出全限定类名的情况，用「源码根相对路径」映射兜底。 <br>
+ * 三条查找路径，任一命中即返回，结果去重：<br>
+ * 1) NCHOME 源码索引（本次新增的核心兜底）：按「源码根相对路径   文件名」在 NCHOME modules * src 下查找，
+ * 不依赖 IDEA 的 module 名，也不依赖 NC5 的 hotwebs 散装 class 目录，适用于 NC6 / BIP2505；<br>
+ * 2) 路径映射：遍历 NCHOME/modules 下所有模块目录，按多种布局探测（module 名匹配优先，其余兜底）；<br>
+ * 3) 类名搜索 findClass：.java 且能算全限定类名时，作为补充（主要找已加入项目依赖库的 jar 内 class）。<br>
  * 全程 try/catch 兜住，任何异常返回空集合，不抛给调用方（项目树重绘/编辑器高亮线程会高频调用）。 <br>
  * <br>
  *
@@ -31,8 +33,47 @@ public final class NcProductFileIndex {
     private static final String[] SRC_MARKS = {"src.public", "src.private", "src.client"};
     /*** 常见源码根/资源目录最后一段，用于兜底计算相对路径和路径映射 ***/
     private static final String[] ROOT_LAST = {"client", "public", "private", "config", "templates", "META-INF"};
+    /*** 索引时跳过的二进制/归档后缀（其余都当文本源码索引，覆盖任意文件类型） ***/
+    private static final Set<String> SKIP_EXT = new HashSet<>(Arrays.asList(
+            ".jar", ".class", ".zip", ".war", ".ear", ".tar", ".gz", ".7z", ".rar",
+            ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".ico", ".svg", ".psd",
+            ".pdf", ".exe", ".dll", ".so", ".dylib", ".bin", ".dat", ".db", ".mdb"));
+    /*** 索引时跳过的构建/版本控制目录名 ***/
+    private static final Set<String> SKIP_DIR = new HashSet<>(Arrays.asList(
+            ".git", ".svn", ".idea", "target", "out", "build", "node_modules", "classes"));
+    /*** 单个 NCHOME 索引的文件数上限，防止异常庞大的安装目录拖垮首屏 ***/
+    private static final int MAX_INDEX_FILES = 120000;
+    /*** 索引递归深度上限 ***/
+    private static final int MAX_INDEX_DEPTH = 14;
+    /*** 单个查询最多采纳的候选副本数，避免同名文件过多造成误报刷屏 ***/
+    private static final int MAX_HITS_PER_QUERY = 20;
+
     /*** 本次查找是否整体失败；供缓存写入方区分「非标品」与「识别失败」。 ***/
     private static final ThreadLocal<Boolean> LAST_FIND_FAILED = ThreadLocal.withInitial(() -> Boolean.FALSE);
+
+    /*** NCHOME 源码索引缓存：key = NCHOME 绝对路径；一次会话只建一次，配置变更由 clearHomeIndex() 清。 ***/
+    private static final ConcurrentHashMap<String, HomeIndex> HOME_INDEXES = new ConcurrentHashMap<>();
+    /*** 一次性日志去重标记，避免 NCHOME 未配置等提示在项目树重绘时刷屏 ***/
+    private static final Set<String> WARNED = Collections.newSetFromMap(new ConcurrentHashMap<String, Boolean>());
+
+    /**
+     * NCHOME 源码索引：文件名 / 相对路径 → 候选文件（存 File，命中时才转 VirtualFile，构建快）。
+     */
+    private static final class HomeIndex {
+        final Map<String, List<File>> byFileName = new ConcurrentHashMap<>();
+        final Map<String, List<File>> byRelPath = new ConcurrentHashMap<>();
+        int fileCount = 0;
+        int moduleCount = 0;
+
+        void add(String fileName, String relPath, File file) {
+            byFileName.computeIfAbsent(fileName.toLowerCase(), k -> new ArrayList<>()).add(file);
+            String rel = normalizeRel(relPath);
+            if (rel != null && !rel.isEmpty()) {
+                byRelPath.computeIfAbsent(rel, k -> new ArrayList<>()).add(file);
+            }
+            fileCount++;
+        }
+    }
 
     /**
      * 找出项目文件在 NCHOME 里的标品副本（File 版，委托给 VirtualFile 版）。
@@ -58,8 +99,8 @@ public final class NcProductFileIndex {
     }
 
     /**
-     * 找出项目文件在 NCHOME 里的标品副本（核心实现）。 <br>
-     * .java 且能算出全限定类名 → 同类搜索；没搜到 / 非 java / 算不出类名 → 路径映射兜底。
+     * 找出项目文件在 NCHOME 里的标品副本（核心实现）。
+     * 索引命中 → 路径映射 → 类名搜索，三路结果合并去重，任一命中即视为标品。
      */
     public static Collection<VirtualFile> findHomeCopies(Project project, VirtualFile projectFile) {
         Collection<VirtualFile> empty = new ArrayList<>();
@@ -72,30 +113,33 @@ public final class NcProductFileIndex {
             String name = projectFile.getName() == null ? "" : projectFile.getName().toLowerCase();
             String fqn = calcClassFullName(projectFile.getPath());
             boolean javaWithFqn = name.endsWith(".java") && fqn != null;
+            String[] relRoot = calcRelRoot(project, projectFile);
 
-            if (javaWithFqn) {
-                // .java：沿用旧的 findClass 全限定类名搜索，再剔除项目目录下的文件。
-                // 这一步失败不能阻断下面的路径映射兜底，只在异常时记日志。
-                try {
-                    Collection<VirtualFile> fs = ActionResultListTable.findClass(project, fqn, true, false, false);
-                    if (fs != null) {
-                        for (VirtualFile f : fs) {
-                            if (f != null && !isUnderProject(project, f)) {
-                                result.add(f);
-                            }
-                        }
-                    }
-                } catch (Throwable e) {
-                    LogUtil.error("标品类名搜索失败: " + fqn, e);
-                }
+            File home = ProjectNCConfigUtil.getNCHome(project);
+            HomeIndex index = null;
+            if (home != null && home.isDirectory()) {
+                index = getHomeIndex(home);
+            } else {
+                warnOnce("nchome-missing-" + project.getBasePath(),
+                        "标品识别: NCHOME 目录无效(未配置或不存在), home="
+                                + (home == null ? "null" : home.getPath()));
             }
 
-            // 其它任何类型、算不出类名、或同类搜索没结果：用路径映射兜底补齐
-            if (!javaWithFqn || result.isEmpty()) {
-                for (VirtualFile f : findByPathMapping(project, projectFile)) {
-                    if (f != null && !isUnderProject(project, f)) {
-                        result.add(f);
-                    }
+            // 1) NCHOME 源码索引兜底：BIP2505 / NC6 标品源码都在 modules/*/src 下，最可靠
+            if (index != null && relRoot != null) {
+                addIndexed(result, project, index, relRoot[1], name);
+            }
+
+            // 2) 路径映射：遍历所有模块目录、多布局探测（不再要求 module 名精确匹配）
+            addAll(result, findByPathMapping(project, projectFile, home), project);
+
+            // 3) 上面都没命中才走重量级的类名/PSI 搜索（找加入依赖库的 jar 内 class）
+            if (result.isEmpty() && javaWithFqn) {
+                try {
+                    Collection<VirtualFile> fs = ActionResultListTable.findClass(project, fqn, true, false, false);
+                    addAll(result, fs, project);
+                } catch (Throwable e) {
+                    LogUtil.error("标品类名搜索失败: " + fqn, e);
                 }
             }
             return new ArrayList<>(result);
@@ -118,6 +162,14 @@ public final class NcProductFileIndex {
     }
 
     /**
+     * 清空 NCHOME 源码索引缓存，供配置变更后的手动刷新入口调用。
+     */
+    public static void clearHomeIndex() {
+        HOME_INDEXES.clear();
+        WARNED.clear();
+    }
+
+    /**
      * .java 文件的全限定类名（沿用旧逻辑：src.public/private/client 之后的部分，去掉扩展名）。
      */
     public static String classFullName(File projectFile) {
@@ -132,83 +184,251 @@ public final class NcProductFileIndex {
         if (projectFile == null) {
             return null;
         }
-        String p = normalize(projectFile.getPath());
+        String[] rr = calcRelRoot(project, projectFile);
+        if (rr == null) {
+            return projectFile.getName();
+        }
+        return rr[0] == null || rr[0].isEmpty() ? rr[1] : rr[0] + "/" + rr[1];
+    }
+
+    /**
+     * 计算 {源码根名, 相对路径}，相对路径统一用 / 且去掉源码根本身。
+     */
+    private static String[] calcRelRoot(Project project, File projectFile) {
+        return calcRelRoot(project, projectFile == null ? null : projectFile.getPath(), null);
+    }
+
+    private static String[] calcRelRoot(Project project, VirtualFile projectFile) {
+        return calcRelRoot(project, projectFile == null ? null : projectFile.getPath(), projectFile);
+    }
+
+    private static String[] calcRelRoot(Project project, String path, VirtualFile vf) {
+        String p = normalize(path);
+        if (p.isEmpty()) {
+            return null;
+        }
         try {
-            VirtualFile vf = project == null ? null
-                    : LocalFileSystem.getInstance().findFileByIoFile(projectFile);
-            VirtualFile root = (vf == null || project == null) ? null
-                    : ProjectFileIndex.getInstance(project).getSourceRootForFile(vf);
+            VirtualFile file = vf;
+            if (file == null && project != null) {
+                file = LocalFileSystem.getInstance().findFileByIoFile(new File(path));
+            }
+            VirtualFile root = (file == null || project == null) ? null
+                    : ProjectFileIndex.getInstance(project).getSourceRootForFile(file);
             if (root != null) {
                 String rp = normalize(root.getPath());
                 if (p.startsWith(rp + "/")) {
-                    return root.getName() + "/" + p.substring(rp.length() + 1);
+                    return new String[]{root.getName(), p.substring(rp.length() + 1)};
                 }
             }
         } catch (Throwable ignore) {
         }
-        String[] guessed = guessRelative(projectFile.getPath());
-        return guessed == null ? projectFile.getName() : guessed[0] + "/" + guessed[1];
+        String[] guessed = guessRelative(path);
+        return guessed == null ? new String[]{"", new File(path).getName()} : guessed;
     }
 
     /**
-     * 路径映射兜底：按源码根相对路径，去 NCHOME/modules/&lt;模块&gt; 下逐个探测候选文件。
+     * 路径映射兜底：遍历 NCHOME/modules 下所有模块目录，按多种布局探测候选文件。 <br>
+     * IDEA 的 module 名往往与 NCHOME 模块目录名不一致（BIP2505 尤其如此），
+     * 因此只对同名模块优先排序，其余模块一律兜底参与查找。
      */
-    private static Collection<VirtualFile> findByPathMapping(Project project, VirtualFile projectFile) {
+    private static Collection<VirtualFile> findByPathMapping(Project project, VirtualFile projectFile, File home) {
         LinkedHashSet<VirtualFile> result = new LinkedHashSet<>();
         try {
-            ProjectFileIndex idx = ProjectFileIndex.getInstance(project);
-            Module module = idx.getModuleForFile(projectFile);
-            if (module == null) {
+            if (home == null || !home.isDirectory()) {
                 return result;
             }
-            VirtualFile sourceRoot = idx.getSourceRootForFile(projectFile);
+            String[] rr = calcRelRoot(project, projectFile);
+            if (rr == null || rr[1] == null || rr[1].isEmpty()) {
+                return result;
+            }
+            String rel = rr[1].replace('/', File.separatorChar);
 
-            String rootLast;
-            String rel;
-            if (sourceRoot != null) {
-                String p = normalize(projectFile.getPath());
-                String rp = normalize(sourceRoot.getPath());
-                if (!p.startsWith(rp + "/")) {
-                    return result;
+            File modules = new File(home, "modules");
+            File[] mods = modules.listFiles(File::isDirectory);
+            if (mods == null || mods.length == 0) {
+                return result;
+            }
+
+            // IDEA module 名匹配优先，其余模块兜底（解决 module 名与 NCHOME 目录名不一致）
+            String moduleName = null;
+            try {
+                Module m = ProjectFileIndex.getInstance(project).getModuleForFile(projectFile);
+                moduleName = m == null ? null : m.getName();
+            } catch (Throwable ignore) {
+            }
+            List<File> ordered = new ArrayList<>();
+            if (moduleName != null) {
+                for (File d : mods) {
+                    if (moduleName.equals(d.getName())) {
+                        ordered.add(d);
+                    }
                 }
-                rel = p.substring(rp.length() + 1);
-                rootLast = sourceRoot.getName();
-            } else {
-                // META-INF/config 等资源目录往往不是 Java source root，按 NC 固定目录名从路径里兜底截取
-                String[] guessed = guessRelative(projectFile.getPath());
-                if (guessed == null) {
-                    return result;
+            }
+            for (File d : mods) {
+                if (!ordered.contains(d)) {
+                    ordered.add(d);
                 }
-                rootLast = guessed[0];
-                rel = guessed[1];
             }
-            if (rel.isEmpty()) {
-                return result;
-            }
-            rel = rel.replace('/', File.separatorChar);
 
-            File home = ProjectNCConfigUtil.getNCHome(project);
-            if (home == null) {
-                return result;
-            }
-            File modDir = new File(new File(home, "modules"), module.getName());
-
-            String[] dirs = {rootLast, "client", "public", "private", "META-INF", ""};
+            // 覆盖 NC5 / NC6 / BIP 各种源码布局
+            String rootLast = rr[0] == null ? "" : rr[0];
+            String[] dirs = {rootLast, "src" + File.separator + rootLast,
+                    "src" + File.separator + "public", "src" + File.separator + "client",
+                    "src", "client", "public", "private", "META-INF", ""};
             LocalFileSystem lfs = LocalFileSystem.getInstance();
-            for (String d : dirs) {
-                File parent = (d == null || d.isEmpty()) ? modDir : new File(modDir, d);
-                File f = new File(parent, rel);
-                if (!f.isFile()) {
-                    continue;
-                }
-                VirtualFile vf = lfs.refreshAndFindFileByIoFile(f);
-                if (vf != null && !isUnderProject(project, vf)) {
-                    result.add(vf);
+            for (File mod : ordered) {
+                for (String d : dirs) {
+                    File parent = (d == null || d.isEmpty()) ? mod : new File(mod, d);
+                    File f = new File(parent, rel);
+                    if (!f.isFile()) {
+                        continue;
+                    }
+                    VirtualFile vf = lfs.refreshAndFindFileByIoFile(f);
+                    if (vf != null && !isUnderProject(project, vf)) {
+                        result.add(vf);
+                    }
+                    if (result.size() >= MAX_HITS_PER_QUERY) {
+                        return result;
+                    }
                 }
             }
         } catch (Throwable ignore) {
         }
         return result;
+    }
+
+    /**
+     * 从 NCHOME 索引里按「相对路径」和「文件名」查候选副本。
+     */
+    private static void addIndexed(Collection<VirtualFile> out, Project project,
+                                   HomeIndex index, String rel, String fileName) {
+        String relKey = normalizeRel(rel);
+        List<File> byRel = relKey == null ? null : index.byRelPath.get(relKey);
+        List<File> byName = index.byFileName.get(fileName);
+        if (byRel != null) {
+            for (File f : byRel) {
+                addFile(out, project, f);
+            }
+        }
+        if (byName != null && out.size() < MAX_HITS_PER_QUERY) {
+            for (File f : byName) {
+                addFile(out, project, f);
+                if (out.size() >= MAX_HITS_PER_QUERY) {
+                    break;
+                }
+            }
+        }
+    }
+
+    private static void addFile(Collection<VirtualFile> out, Project project, File f) {
+        if (f == null || !f.isFile() || out.size() >= MAX_HITS_PER_QUERY) {
+            return;
+        }
+        try {
+            LocalFileSystem lfs = LocalFileSystem.getInstance();
+            VirtualFile vf = lfs.findFileByIoFile(f);
+            if (vf == null) {
+                vf = lfs.refreshAndFindFileByIoFile(f);
+            }
+            if (vf != null && !isUnderProject(project, vf)) {
+                out.add(vf);
+            }
+        } catch (Throwable ignore) {
+        }
+    }
+
+    private static void addAll(Collection<VirtualFile> out, Collection<VirtualFile> in, Project project) {
+        if (in == null) {
+            return;
+        }
+        int added = 0;
+        for (VirtualFile f : in) {
+            if (f != null && !isUnderProject(project, f)) {
+                out.add(f);
+                if (++added >= MAX_HITS_PER_QUERY) {
+                    break;
+                }
+            }
+        }
+    }
+
+    /**
+     * 获取（懒加载）NCHOME 源码索引：递归 NCHOME/modules/* 下所有模块目录，
+     * 按文件名与源码根相对路径建立映射。一次会话只建一次，带文件数/深度上限保护。
+     */
+    private static HomeIndex getHomeIndex(File home) {
+        String key = home.getAbsolutePath();
+        HomeIndex idx = HOME_INDEXES.get(key);
+        if (idx != null) {
+            return idx;
+        }
+        synchronized (HOME_INDEXES) {
+            idx = HOME_INDEXES.get(key);
+            if (idx != null) {
+                return idx;
+            }
+            idx = new HomeIndex();
+            long t = System.currentTimeMillis();
+            File modules = new File(home, "modules");
+            File[] mods = modules.listFiles(File::isDirectory);
+            if (mods != null) {
+                idx.moduleCount = mods.length;
+                Set<String> visited = new HashSet<>();
+                for (File mod : mods) {
+                    if (idx.fileCount >= MAX_INDEX_FILES) {
+                        break;
+                    }
+                    indexTree(mod, "", idx, visited, 0);
+                }
+            }
+            HOME_INDEXES.put(key, idx);
+            LogUtil.info("标品索引就绪: home=" + home.getPath()
+                    + ", 模块数=" + idx.moduleCount + ", 文件数=" + idx.fileCount
+                    + ", 耗时=" + (System.currentTimeMillis() - t) + "ms");
+            return idx;
+        }
+    }
+
+    /**
+     * 递归索引一个模块目录。relPrefix 为相对模块根的路径（用 / 分隔）。
+     */
+    private static void indexTree(File dir, String relPrefix, HomeIndex idx, Set<String> visited, int depth) {
+        if (dir == null || depth > MAX_INDEX_DEPTH || idx.fileCount >= MAX_INDEX_FILES) {
+            return;
+        }
+        if (!visited.add(dir.getAbsolutePath())) {
+            return;
+        }
+        File[] fs = dir.listFiles();
+        if (fs == null) {
+            return;
+        }
+        for (File f : fs) {
+            if (idx.fileCount >= MAX_INDEX_FILES) {
+                return;
+            }
+            if (f.isDirectory()) {
+                if (!SKIP_DIR.contains(f.getName().toLowerCase())) {
+                    indexTree(f, relPrefix + f.getName() + "/", idx, visited, depth + 1);
+                }
+            } else if (f.isFile()) {
+                String name = f.getName();
+                int dot = name.lastIndexOf('.');
+                if (dot >= 0 && SKIP_EXT.contains(name.substring(dot).toLowerCase())) {
+                    continue;
+                }
+                idx.add(name, relPrefix + name, f);
+            }
+        }
+    }
+
+    /**
+     * 一次性提示（按 key 去重），避免项目树重绘时刷屏。
+     */
+    private static void warnOnce(String key, String msg) {
+        if (WARNED.add(key)) {
+            LogUtil.info(msg);
+        }
     }
 
     /**
@@ -258,6 +478,22 @@ public final class NcProductFileIndex {
             return false;
         }
         try {
+            String fp = normalize(f.getPath()).toLowerCase();
+
+            // 关键：BIP/NC 开发环境的 NCHOME 常常就配置在项目目录内（如 <项目根>/nchome）。
+            // 这类文件是「标品副本」而非「项目自己写的代码」，不能因为落在项目目录下就被剔除，
+            // 否则 orgins 恒空、项目树/inlay 提示完全不出现。凡位于 NCHOME 目录下一律保留。
+            File home = ProjectNCConfigUtil.getNCHome(project);
+            if (home != null) {
+                String hp = normalize(home.getAbsolutePath()).toLowerCase();
+                while (hp.endsWith("/") && hp.length() > 1) {
+                    hp = hp.substring(0, hp.length() - 1);
+                }
+                if (fp.equals(hp) || fp.startsWith(hp + "/")) {
+                    return false;
+                }
+            }
+
             String base = project.getBasePath();
             if (base == null) {
                 return false;
@@ -266,7 +502,6 @@ public final class NcProductFileIndex {
             while (bp.endsWith("/") && bp.length() > 1) {
                 bp = bp.substring(0, bp.length() - 1);
             }
-            String fp = normalize(f.getPath()).toLowerCase();
             String bpLower = bp.toLowerCase();
             return fp.equals(bpLower) || fp.startsWith(bpLower + "/");
         } catch (Throwable ignore) {
@@ -276,5 +511,30 @@ public final class NcProductFileIndex {
 
     private static String normalize(String path) {
         return path == null ? "" : path.replace('\\', '/');
+    }
+
+    /**
+     * 归一化相对路径：统一 /、去 ./ 前缀、去 src/ 与源码根前缀，转小写。
+     */
+    private static String normalizeRel(String rel) {
+        if (rel == null) {
+            return null;
+        }
+        String r = normalize(rel);
+        while (r.startsWith("./")) {
+            r = r.substring(2);
+        }
+        if (r.startsWith("src/")) {
+            r = r.substring(4);
+        }
+        r = r.toLowerCase();
+        for (String root : ROOT_LAST) {
+            String p = root.toLowerCase() + "/";
+            if (r.startsWith(p)) {
+                r = r.substring(p.length());
+                break;
+            }
+        }
+        return r;
     }
 }

@@ -1,4 +1,4 @@
-package com.air.nc5dev.editor.bmf.publish.lcdp;
+package com.air.nc5dev.editor.bmf.publish.ncc;
 
 import com.air.nc5dev.editor.bmf.generation.BmfCanvasCodeGeneration;
 import com.alibaba.fastjson.JSON;
@@ -90,7 +90,10 @@ final class BmfLcdpPcPages {
             model.put("approvalFlow", settings.pc.approvalFlow);
             model.put("archiveStatus", settings.pc.archiveStatus);
             model.put("spreadsheet", settings.pc.spreadsheet);
-            model.put("registerButtons", settings.registerApp() && !buttons(settings).isEmpty());
+            // 移动定制只写 sm_appregister，不写 sm_appbutnregister；不能启用按钮权限过滤，
+            // 否则前端会因查不到按钮注册而隐藏全部操作。
+            model.put("registerButtons", settings.kind() == BmfLcdpPlan.Kind.DESKTOP
+                    && settings.registerApp() && !buttons(settings).isEmpty());
             model.put("billType", JSON.toJSONString(settings.billType()));
             model.put("appCode", JSON.toJSONString(settings.code()));
             plan.files.put(BmfLcdpSources.frontRoot(plan) + "index.js", BmfLcdpTemplates.render("bill.js", model));

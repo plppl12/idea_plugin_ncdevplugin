@@ -35,7 +35,13 @@ import javax.swing.plaf.basic.BasicViewportUI;
  *
  * <p>某些 IDEA 主题/沙箱下 UIManager 缺少这些键，导致 JComboBox 弹层里的
  * JScrollPane$ScrollBar、JPopupMenu 分隔线等在构造期抛
- * "no ComponentUI class for ..."。只在缺键时补，绝不覆盖平台已安装的 Darcula UI。
+ * "no ComponentUI class for ..."。只在键确实缺失（null）时补 Basic，
+ * 绝不覆盖平台已安装且正常工作的主题 UI（Darcula 等）。</p>
+ *
+ * <p><b>重要教训：</b>不要在这里“验证现有值能否加载”再决定是否覆盖。IDEA 的主题 UI 类
+ * 位于其自身插件 classloader，线程上下文类加载器加载不到；若据此判定“不可用”而覆盖，
+ * 会把整个 IDEA 的 ScrollBar/Button/TextField 等 UI 改成 Basic，造成全局样式错乱
+ * （主界面仍是 Darcula、后建对话框变 Basic 的混合状态）。因此这里严格只补 null。</p>
  */
 public final class SwingDefaults {
     private SwingDefaults() {
@@ -73,6 +79,11 @@ public final class SwingDefaults {
         putIfMissing("TextAreaUI", BasicTextAreaUI.class);
     }
 
+    /**
+     * 仅当该键完全缺失（null）时补 Basic UI；键存在（哪怕值暂时无法加载）也绝不动——
+     * 覆盖正常工作的主题 UI 会污染整个 IDEA 的样式。真正的 "no ComponentUI class"
+     * 崩溃只在键缺失时发生，这里补 Basic 即可覆盖，无需（也不能）验证/替换已有值。
+     */
     private static void putIfMissing(String key, Class<?> uiClass) {
         if (UIManager.get(key) == null) {
             UIManager.put(key, uiClass.getName());

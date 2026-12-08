@@ -58,6 +58,10 @@ public class ExportChangeCodeFilesAction extends AbstractIdeaAction {
             ".class", ".jar", ".zip", ".png", ".jpg", ".jpeg", ".gif", ".ico"));
     /*** 单文件超过 2MB 跳过，避免把大资源/依赖包也扫进来 ***/
     private static final long MAX_FILE_SIZE = 2L * 1024 * 1024;
+    /*** 空结果缓存的重试间隔：首次 NCHOME/索引未就绪时别把「非标品」永久缓存 ***/
+    private static final long EMPTY_RETRY_INTERVAL_MS = 60L * 1000L;
+    /*** 识别诊断日志一次性去重：每个文件只记一条，避免项目树重绘刷屏 ***/
+    private static final Set<String> PRODUCT_LOG_ONCE = ConcurrentHashMap.newKeySet();
 
     @Override
     protected void doHandler(AnActionEvent e) {
@@ -246,9 +250,17 @@ public class ExportChangeCodeFilesAction extends AbstractIdeaAction {
                     , new char[]{'\\', '/', File.separatorChar}
                     , File.separator);
             Map<String, FileInfoDTO> cache = infoMap.get(project.getBasePath());
-            // 项目树每次重绘都会调到这里，命中缓存直接返回，避免重复扫描/搜索
+            // 项目树每次重绘都会调到这里：命中且「确实识别到标品」才直接返回；
+            // 空结果（非标品）按间隔重试，避免首次 NCHOME 未就绪时被永久缓存成非标品。
             if (cache != null && cache.containsKey(path)) {
-                return;
+                FileInfoDTO hit = cache.get(path);
+                if (hit != null && CollUtil.isNotEmpty(hit.getOrgins())) {
+                    return;
+                }
+                long now = System.currentTimeMillis();
+                if (hit != null && now - hit.getCheckedAt() < EMPTY_RETRY_INTERVAL_MS) {
+                    return;
+                }
             }
 
             // 支持所有文件类型：.java 走类名搜索，其它走路径映射
@@ -285,12 +297,17 @@ public class ExportChangeCodeFilesAction extends AbstractIdeaAction {
                     .setClassFullName(classFullName)
                     .setModel(modelName)
                     .setOrgins(orgins)
-                    .setIdenticalOrgins(identical);
+                    .setIdenticalOrgins(identical)
+                    .setCheckedAt(System.currentTimeMillis());
 
-            // 正常扫描（含 orgins 为空的非标品）写入缓存；识别异常不写，避免一次异常被永久缓存
+            // 正常扫描（含 orgins 为空的非标品）写入缓存；识别异常不写，避免一次异常被永久缓存。
+            // 空结果带 checkedAt，配合上面的间隔重试，首次未就绪导致的误判可在后续重绘中自愈。
             if (cache != null && !recognitionFailed) {
                 cache.put(path, v);
             }
+
+            // 诊断日志（每个文件仅一条，避免刷屏）：标记命中/未命中与 NCHOME 路径，便于用户反馈定位
+            logRecognitionOnce(project, path, orgins);
             // 只有主动扫描（reload0 传入 vs）且确实命中时才加入导出列表，
             // 避免项目树重绘把 infos 越撑越大
             if (vs != null && CollUtil.isNotEmpty(orgins)) {
@@ -316,6 +333,29 @@ public class ExportChangeCodeFilesAction extends AbstractIdeaAction {
         List<FileInfoDTO> entries = infos.get(key);
         if (entries != null) {
             entries.clear();
+        }
+        PRODUCT_LOG_ONCE.clear();
+        NcProductFileIndex.clearHomeIndex();
+    }
+
+    /**
+     * 每个文件只记录一条识别结果诊断日志：命中时给出 NCHOME 副本数与首个副本路径，未命中时给出 NCHOME 路径。
+     */
+    private static void logRecognitionOnce(Project project, String path, Collection<VirtualFile> orgins) {
+        try {
+            if (!LogUtil.debugEnabled() || !PRODUCT_LOG_ONCE.add(path)) {
+                return;
+            }
+            File home = ProjectNCConfigUtil.getNCHome(project);
+            String homePath = home == null ? "未配置" : home.getPath();
+            if (CollUtil.isNotEmpty(orgins)) {
+                VirtualFile first = orgins.iterator().next();
+                LogUtil.debug("标品识别命中: " + path + " -> NCHOME副本数=" + orgins.size()
+                        + ", 首个=" + (first == null ? "" : first.getPath()) + ", NCHOME=" + homePath);
+            } else {
+                LogUtil.debug("标品识别未命中: " + path + ", NCHOME=" + homePath);
+            }
+        } catch (Throwable ignore) {
         }
     }
 
@@ -405,6 +445,8 @@ public class ExportChangeCodeFilesAction extends AbstractIdeaAction {
         String classFullName;
         /*** NCHOME 中与项目文件内容完全一致（MD5 相同）的标品副本 ***/
         Collection<VirtualFile> identicalOrgins;
+        /*** 最近一次识别时间：空结果按间隔重试，避免首次未就绪被永久缓存成「非标品」 ***/
+        long checkedAt;
     }
 
     public static void init(Project project) {

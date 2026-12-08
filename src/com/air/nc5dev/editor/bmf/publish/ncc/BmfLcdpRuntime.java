@@ -1,4 +1,4 @@
-package com.air.nc5dev.editor.bmf.publish.lcdp;
+package com.air.nc5dev.editor.bmf.publish.ncc;
 
 import java.io.IOException;
 import java.nio.file.DirectoryStream;

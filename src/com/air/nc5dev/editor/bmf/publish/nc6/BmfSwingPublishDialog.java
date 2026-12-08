@@ -1,4 +1,4 @@
-package com.air.nc5dev.editor.bmf.publish.swing;
+package com.air.nc5dev.editor.bmf.publish.nc6;
 
 import com.air.nc5dev.editor.bmf.canvas.BmfCanvasDocument;
 import com.air.nc5dev.editor.bmf.ddl.BmfDdlDialect;
@@ -68,7 +68,7 @@ public final class BmfSwingPublishDialog extends DialogWrapper {
     private final PickerField organization;
     private final PickerField menuCode;
     private final PickerField menuParent;
-    private final PickerField appRegister;
+    private final PickerField moduleTree;
     private final JBCheckBox register = new JBCheckBox("发布时执行注册 SQL", true);
     private final JBCheckBox replace = new JBCheckBox("重发时替换同主键注册记录及同路径文件");
     private final JBCheckBox backup = new JBCheckBox("执行 SQL 前备份受影响表");
@@ -100,12 +100,12 @@ public final class BmfSwingPublishDialog extends DialogWrapper {
         // 新增的参照 PickerField 一律在构造函数体内创建，避免 UI 初始化器在 JRebel 重载时抛错。
         code = new PickerField(project, "功能编码", List.of(), PickerField.Mode.TABLE);
         module = new PickerField(project, "模块", List.of(), PickerField.Mode.TABLE);
-        moduleCode = new PickerField(project, "模块编码", List.of(), PickerField.Mode.TABLE);
+        moduleCode = new PickerField(project, "模块编码", List.of(), PickerField.Mode.TREE);
         parentFunction = new PickerField(project, "上级功能", List.of(), PickerField.Mode.TABLE);
         organization = new PickerField(project, "组织类型", List.of(), PickerField.Mode.TABLE);
         menuCode = new PickerField(project, "菜单编码", List.of(), PickerField.Mode.TREE);
         menuParent = new PickerField(project, "上级菜单", List.of(), PickerField.Mode.TREE);
-        appRegister = new PickerField(project, "应用注册树", List.of(), PickerField.Mode.TREE);
+        moduleTree = new PickerField(project, "模块树（辅助回填）", List.of(), PickerField.Mode.TREE);
         pickerFields.put("code", code);
         pickerFields.put("module", module);
         pickerFields.put("moduleCode", moduleCode);
@@ -113,7 +113,7 @@ public final class BmfSwingPublishDialog extends DialogWrapper {
         pickerFields.put("organization", organization);
         pickerFields.put("menuCode", menuCode);
         pickerFields.put("menuParent", menuParent);
-        pickerFields.put("appRegister", appRegister);
+        pickerFields.put("moduleTree", moduleTree);
         textFields = Map.of("name", name, "basePackage", basePackage, "output", output);
 
         name.setText(entity);
@@ -137,8 +137,9 @@ public final class BmfSwingPublishDialog extends DialogWrapper {
         bindLookup(organization, BmfSwingLookupSources.organization());
         bindLookup(menuCode, BmfSwingLookupSources.menuCode());
         bindLookup(menuParent, BmfSwingLookupSources.menuParent());
-        bindLookup(appRegister, BmfSwingLookupSources.appRegister());
-        for (String key : List.of("menuName", "billType", "billName", "billDate", "businessComponent", "billTemplate",
+        bindLookup(moduleTree, BmfSwingLookupSources.moduleTree());
+        for (String key : List.of("menuName", "menuDescription", "functionDescription", "helpName",
+                "billType", "billName", "billDate", "businessComponent", "billTemplate",
                 "queryCode", "queryName", "printCode", "printName", "clientPackage", "servicePackage",
                 "implementationPackage", "interface", "implementation", "queryMethod", "saveMethod", "deleteMethod",
                 "workflowMethod",
@@ -311,7 +312,7 @@ public final class BmfSwingPublishDialog extends DialogWrapper {
                 .addLabeledComponent("组织类型", organization)
                 .addLabeledComponent("菜单编码（可选）", menuCode)
                 .addLabeledComponent("上级菜单", menuParent)
-                .addLabeledComponent("应用注册（树形辅助）", appRegister)
+                .addLabeledComponent("模块树（辅助回填）", moduleTree)
                 .addLabeledComponent("Java 基础包名", basePackage)
                 .addLabeledComponent("输出目录", directory)
                 .addComponent(register)
@@ -322,7 +323,8 @@ public final class BmfSwingPublishDialog extends DialogWrapper {
                 .getPanel();
         JTabbedPane tabs = new JTabbedPane();
         tabs.addTab("节点和数据库", new JBScrollPane(general));
-        tabs.addTab("单据与模板", optionPage("菜单名称", "menuName", "单据类型", "billType", "单据类型名称", "billName",
+        tabs.addTab("单据与模板", optionPage("菜单名称", "menuName", "菜单描述", "menuDescription",
+                "功能描述", "functionDescription", "帮助名称", "helpName", "单据类型", "billType", "单据类型名称", "billName",
                 "业务组件", "businessComponent", "单据日期字段", "billDate", "单据模板类型", "billTemplate",
                 "查询模板编码", "queryCode", "查询模板名称", "queryName", "打印模板编码", "printCode",
                 "打印模板名称", "printName", "树父字段", "parentField", "树显示字段", "treeLabel",
@@ -410,10 +412,15 @@ public final class BmfSwingPublishDialog extends DialogWrapper {
                 if (picked == null) {
                     return;
                 }
-                if (field == appRegister) {
-                    // 应用注册树是辅助入口：选中应用后回填模块编码与模块名。
-                    setPicker("moduleCode", picked.label(), picked.detail());
-                    setPicker("module", picked.label(), picked.detail());
+                if (BmfSwingLookupSources.isPlaceholder(picked)) {
+                    // 占位祖先仅用于撑起层级，不作为最终值写回，避免把“上级分组”当编码/主键。
+                    setErrorText("上级分组仅用于展开层级，请选择具体记录", dataSource);
+                    return;
+                }
+                if (field == moduleTree) {
+                    // NC6 模块树是辅助入口：选中模块后回填模块编码（moduleid）与模块名（systypename）。
+                    setPicker("moduleCode", picked.key(), picked.label());
+                    setPicker("module", picked.key(), picked.label());
                     return;
                 }
                 for (Map.Entry<String, PickerField> entry : pickerFields.entrySet()) {

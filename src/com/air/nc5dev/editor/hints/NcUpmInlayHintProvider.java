@@ -159,7 +159,8 @@ public class NcUpmInlayHintProvider implements InlayHintsProvider<NoSettings> {
     }
 
     /**
-     * 把缓存里的配置转成可跳转目标。只做 VirtualFile 解析（必要时刷新 VFS），解析不到才跳过。
+     * 把缓存里的配置转成可跳转目标。优先解析 VirtualFile；NCHOME 在项目外、文件没进 VFS 时，
+     * 也保留原始路径交给 {@link NcTargetChooser} 兜底打开，避免"点击没反应"。
      */
     @NotNull
     private static List<NcTargetChooser.Target> toTargets(@NotNull Set<UpmFileVO> vos) {
@@ -182,13 +183,12 @@ public class NcUpmInlayHintProvider implements InlayHintsProvider<NoSettings> {
                 } catch (Throwable ignore) {
                 }
             }
-            if (file == null) {
-                // 两次都解析不到才跳过，避免点击没反应或报错
-                continue;
-            }
+            // 解析不到 VirtualFile 也保留目标：title 用路径，NcTargetChooser.open 会走字符串兜底打开。
+            // 这样即使文件没进 VFS，点击仍能打开（至少用系统默认程序），不会再"点了没反应"。
+            String title = file == null ? path : file.getPresentableUrl();
             // row / column 都是 0-based，ProjectUtil.openFile 内部直接 new LogicalPosition，不要 +1
-            targets.add(new NcTargetChooser.Target(file, vo.getRow(), vo.getColumn()
-                    , file.getPresentableUrl(), detail(vo)));
+            targets.add(new NcTargetChooser.Target(file, path, vo.getRow(), vo.getColumn()
+                    , title, detail(vo)));
         }
         return targets;
     }

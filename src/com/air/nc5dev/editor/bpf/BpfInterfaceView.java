@@ -30,7 +30,8 @@ import java.util.function.Supplier;
 
 /** Operation, parameter and implementation editors backed by the current BPF draft. */
 final class BpfInterfaceView extends JPanel {
-    private final JTabbedPane tabs = new JTabbedPane();
+    // Swing 组件一律在构造器内创建，避免 JRebel 重载时 UI 初始化器抛错。
+    private final JTabbedPane tabs;
     private final Grid methods;
     private final Grid parameters;
     private final Grid implementations;
@@ -46,6 +47,7 @@ final class BpfInterfaceView extends JPanel {
                      Consumer<BpfNode> remove, BiConsumer<BpfNode, Boolean> move,
                      Supplier<List<PickerItem>> businessOperations, BusinessOperationLinks links) {
         super(new BorderLayout());
+        this.tabs = new JTabbedPane();
         this.project = project;
         this.businessOperations = businessOperations == null ? () -> List.<PickerItem>of() : businessOperations;
         this.links = links == null ? (method, picked, add) -> {
@@ -53,17 +55,17 @@ final class BpfInterfaceView extends JPanel {
         methods = new Grid(project, select, edit, List.of(
                 text("名称", "name"), text("显示名称", "displayName"), enumCol("类型样式", "dataTypeStyle", "dataTypeStyle"),
                 typeRef("返回类型", "dataType"), flag("返回聚合VO", "isAggVOReturn"),
-                text("自定义类", "defclassname"), enumCol("可见性", "visibility", "visibility"),
-                enumCol("事务", "transKind", "transKind"), enumCol("日志类型", "logtype", "logtype"),
+                text("自定义类名", "defclassname"), enumCol("可见性", "visibility", "visibility"),
+                enumCol("事务", "transKind", "transKind"),
                 flag("业务操作", "isBusiOperation"),
-                text("描述", "description"), text("扩展标识", "tag"),
+                text("描述", "description"), text("扩展标签", "tag"),
                 text("异常", "methodException"), text("resid", "resid")));
         parameters = new Grid(project, select, edit, List.of(
                 text("名称", "name"), text("显示名称", "displayName"),
                 typeRef("参数类型", "dataType"),
-                flag("聚合VO", "isAggVO"), text("自定义类", "paramdefclassname"),
+                flag("聚合VO", "isAggVO"), text("自定义类名", "paramdefclassname"),
                 enumCol("类型样式", "dataTypeStyle", "dataTypeStyle"), text("描述", "description"),
-                text("扩展标识", "tag"),
+                text("扩展标签", "tag"),
                 enumCol("日志类型", "paramTypeForLog", "paramTypeForLog"), text("resid", "resid")));
         implementations = new Grid(project, select, edit, List.of(
                 text("名称", "name"), text("显示名称", "displayName"),
@@ -262,13 +264,8 @@ final class BpfInterfaceView extends JPanel {
     }
 
     private final class Grid extends AbstractTableModel {
-        private final JBTable table = new JBTable(this) {
-            @Override
-            public TableCellEditor getCellEditor(int row, int column) {
-                return editorAt(row, column);
-            }
-        };
-        private final JPanel toolbar = new JPanel(new FlowLayout(FlowLayout.LEADING, 4, 2));
+        private final JBTable table;
+        private final JPanel toolbar;
         private final List<Column> columns;
         private final Edit edit;
         private final Project project;
@@ -276,6 +273,14 @@ final class BpfInterfaceView extends JPanel {
         private BpfNode owner;
 
         Grid(Project project, Consumer<BpfNode> select, Edit edit, List<Column> columns) {
+            // 创建顺序与原先的字段初始化器一致：先建 Swing 组件，再绑定模型字段。
+            this.table = new JBTable(this) {
+                @Override
+                public TableCellEditor getCellEditor(int row, int column) {
+                    return editorAt(row, column);
+                }
+            };
+            this.toolbar = new JPanel(new FlowLayout(FlowLayout.LEADING, 4, 2));
             this.project = project;
             this.columns = columns;
             this.edit = edit;

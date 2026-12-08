@@ -1,4 +1,4 @@
-package com.air.nc5dev.editor.bmf.publish.swing;
+package com.air.nc5dev.editor.bmf.publish.nc6;
 
 import com.air.nc5dev.util.template.CodeTemplates;
 import com.air.nc5dev.editor.bmf.canvas.BmfCanvasDocument;
@@ -26,6 +26,12 @@ import static com.air.nc5dev.editor.bmf.canvas.BmfCanvasDocument.attrIgnoreCase;
 
 /** 注册计划与生成文件共用同一组节点和模板标识。 */
 public final class BmfSwingNodePlan {
+    /**
+     * NC6 官方 MenuPublishDaoImpl 硬编码的菜单组主键。NC6 的 sm_menuitemreg
+     * 靠 menuitemcode 前缀表达上下级，pk_menu 只是固定分组，不能用"上级菜单"参照值覆盖。
+     */
+    private static final String NC6_MENU_PK = "1004ZZ10000000000FFL";
+
     enum Kind {
         SINGLE_BILL("单表单据节点"), MASTER_DETAIL("主子表单据节点"),
         ARCHIVE("单表档案节点"), TREE_CARD("单表树卡节点");
@@ -73,8 +79,9 @@ public final class BmfSwingNodePlan {
             this.parentFunction = parentFunction;
             this.organizationType = organizationType;
             this.menuCode = menuCode.isEmpty() ? "" : identifier(menuCode, "菜单编码");
+            // NC6 的 sm_menuitemreg 没有父键列：上下级由 menuitemcode 前缀表达，
+            // 且 pk_menu 是官方硬编码常量。上级菜单参照仅作导航辅助，不再强制选择/写库。
             this.menuParent = menuParent;
-            if (!menuCode.isEmpty()) required(menuParent, "上级菜单主键");
             this.basePackage = BmfCanvasCodeGeneration.requireQualifiedName(basePackage, "Java 基础包名");
         }
     }
@@ -161,18 +168,49 @@ public final class BmfSwingNodePlan {
         String now = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"));
         String uiClass = request.options.value("clientPackage", request.basePackage + ".client") + ".NodePanel";
         List<Row> rows = new ArrayList<>();
-        rows.add(new Row("sm_funcregister", "cfunid", functionId, "funcode", request.code,
-                "fun_name", request.name, "class_name", uiClass, "own_module", request.moduleCode,
-                "parent_id", nullable(request.parentFunction), "orgtypecode", nullable(request.organizationType),
-                "mdid", componentId, "isenable", "Y", "isfunctype", "N", "isbuttonpower", "N",
-                "funtype", 0, "fun_property", 0, "pk_group", "~", "dr", 0, "ts", now));
+        // NC6 官方 FuncPublishDaoImpl.createInsertSqls 列清单（17 列，isbuttonpower/isfunctype 固定 'N'）。
+        rows.add(new Row("sm_funcregister", "cfunid", functionId,
+                "class_name", uiClass, "dr", 0,
+                "fun_desc", request.options.value("functionDescription", request.name),
+                "fun_name", request.name, "fun_property", 0, "funcode", request.code,
+                "funtype", 0, "help_name", request.options.value("helpName", request.name),
+                "isbuttonpower", "N", "isenable", "Y", "isfunctype", "N",
+                "mdid", componentId, "orgtypecode", nullable(request.organizationType),
+                "own_module", request.moduleCode, "parent_id", nullable(request.parentFunction), "ts", now));
         rows.add(new Row("sm_paramregister", "pk_param", key(prefix, "parameter/config"),
                 "parentid", functionId, "paramname", "BeanConfigFilePath",
                 "paramvalue", configPath(request), "dr", 0, "ts", now));
+        // NC6 官方 FuncPublishDaoImpl 同样写 sm_butnregister 子表（每按钮一行）。
+        // 按钮集合取自本插件 NodePanel.java.tpl 实际生成的按钮，编码/名称对齐 NC6 现网取值。
+        // 官方硬编码 btnownertype=0、dr=0、isbuttonpower='N'、isenable='Y'、resid=null。
+        Map<String, String> buttons = new LinkedHashMap<>();
+        buttons.put("Query", "查询");
+        buttons.put("Edit", "编辑");
+        if (request.options.has("maintain")) {
+            buttons.put("Add", "新增");
+            buttons.put("Delete", "删除");
+        }
+        if (request.options.has("copy")) buttons.put("Copy", "复制");
+        if (request.options.has("print")) {
+            buttons.put("TempPreview", "打印预览");
+            buttons.put("TempPrint", "打印列表");
+        }
+        buttons.forEach((btncode, btnname) -> rows.add(new Row("sm_butnregister", "pk_btn",
+                key(prefix, "button/" + btncode),
+                "btncode", btncode, "btndesc", null, "btnname", btnname,
+                "btnownertype", 0, "dr", 0, "isbuttonpower", "N", "isenable", "Y",
+                "iskeyfunc", "N", "parent_id", functionId, "resid", null, "ts", now)));
         if (!request.menuCode.isEmpty()) {
+            // NC6 官方 MenuPublishDaoImpl.createInsertSqls 列清单（11 列，pk_menu 为官方硬编码常量，
+            // iconpath 官方写死 null，上下级由 menuitemcode 前缀表达，没有父键列）。
             rows.add(new Row("sm_menuitemreg", "pk_menuitem", key(prefix, "menu"),
-                    "menuitemcode", request.menuCode, "menuitemname", request.options.value("menuName", request.name), "funcode", request.code,
-                    "ismenutype", "N", "resid", request.options.value("menuResource", request.menuCode), "pk_menu", request.menuParent, "dr", 0, "ts", now));
+                    "dr", 0, "funcode", request.code, "iconpath", null,
+                    "ismenutype", "N",
+                    "menudes", request.options.value("menuDescription", request.options.value("menuName", request.name)),
+                    "menuitemcode", request.menuCode,
+                    "menuitemname", request.options.value("menuName", request.name),
+                    "pk_menu", NC6_MENU_PK,
+                    "resid", request.options.value("menuResource", request.menuCode), "ts", now));
         }
         String metaClass = metadataPath(model, main);
         BmfSwingEditSources editSources = new BmfSwingEditSources(model, entities);

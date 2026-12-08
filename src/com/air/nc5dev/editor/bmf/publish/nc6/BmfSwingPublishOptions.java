@@ -1,4 +1,4 @@
-package com.air.nc5dev.editor.bmf.publish.swing;
+package com.air.nc5dev.editor.bmf.publish.nc6;
 
 import com.air.nc5dev.editor.bmf.canvas.BmfCanvasDocument;
 import org.dom4j.Element;

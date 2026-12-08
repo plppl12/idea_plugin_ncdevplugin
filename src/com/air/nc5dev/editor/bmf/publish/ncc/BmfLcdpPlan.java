@@ -1,4 +1,4 @@
-package com.air.nc5dev.editor.bmf.publish.lcdp;
+package com.air.nc5dev.editor.bmf.publish.ncc;
 
 import com.air.nc5dev.editor.bmf.canvas.BmfCanvasDocument;
 import com.air.nc5dev.editor.bmf.ddl.BmfDdlDialect;
@@ -140,8 +140,10 @@ public final class BmfLcdpPlan {
         PcOptions(FunctionType functionType, String menuCode, String menuName, boolean attachments, boolean printing,
                   boolean listDetails, boolean embeddedReports, boolean approvalFlow, Layout archiveReference,
                   boolean archiveStatus, boolean codeRule, String userDefCategory, boolean openApi, boolean spreadsheet) {
-            if (!menuCode.matches("[A-Za-z0-9_]{0,50}")) {
-                throw new IllegalArgumentException("菜单项编码只允许字母、数字和下划线，最长 50 位");
+            // 官方代码定制 menucode：8-50 位、仅字母数字（不含下划线）。
+            // 必填性与 8 位下限在代码定制对话框校验；此处允许程序化调用留空（不写菜单项）。
+            if (!menuCode.isEmpty() && !menuCode.matches("[A-Za-z0-9]{1,50}")) {
+                throw new IllegalArgumentException("菜单项编码只能包含字母或数字，最长 50 位");
             }
             this.functionType = Objects.requireNonNull(functionType);
             this.menuCode = menuCode;
@@ -232,10 +234,23 @@ public final class BmfLcdpPlan {
             if (!billType.isBlank() && (kind == Kind.REFERENCE || !billType.matches("[A-Za-z0-9_]{1,50}"))) {
                 throw new IllegalArgumentException("单据类型编码只能包含字母、数字和下划线");
             }
+            // 官方三入口的 appcode/appname 必填、appcode 最大 50 位且 ^\w+$；appclass 必填并写回 code。
+            if (kind == Kind.REFERENCE && name.length() > 20) {
+                throw new IllegalArgumentException("参照名称最多 20 个字符");
+            }
             if (!moduleCode.isBlank() || !appCategory.isBlank() || !orgType.isBlank() || !menuParent.isBlank()) {
                 if (!moduleCode.matches("[A-Za-z0-9_]{1,20}") || !appCategory.matches("[A-Za-z0-9_]{1,50}")
                         || !orgType.matches("[A-Za-z0-9_,]{1,50}") || !menuParent.matches("[A-Za-z0-9_]{0,50}")) {
-                    throw new IllegalArgumentException("应用注册需要填写有效的模块编码、应用分类主键和组织类型");
+                    throw new IllegalArgumentException("应用注册需要填写有效的模块编码、应用分类编码和组织类型");
+                }
+            }
+            if ((kind == Kind.DESKTOP || kind == Kind.MOBILE) && front && !appCategory.isBlank()) {
+                if (moduleCode.isBlank() || orgType.isBlank()) {
+                    throw new IllegalArgumentException("代码定制需要填写应用分类、应用注册模块和组织类型");
+                }
+                if (kind == Kind.DESKTOP && menuParent.isBlank()
+                        && (!pc.menuCode.isBlank() || !pc.menuName.isBlank())) {
+                    throw new IllegalArgumentException("配置菜单项编码或名称时，请同时指定上级菜单项");
                 }
             }
             this.kind = kind;
@@ -389,8 +404,9 @@ public final class BmfLcdpPlan {
         }
 
 
+        /** DESKTOP 与 MOBILE 都会写 sm_appregister，且 appclass 写回的是分类 code。 */
         boolean registerApp() {
-            return kind == Kind.DESKTOP && front && !appCategory.isBlank();
+            return (kind == Kind.DESKTOP || kind == Kind.MOBILE) && front && !appCategory.isBlank();
         }
     }
 
@@ -556,8 +572,11 @@ public final class BmfLcdpPlan {
                 if (settings.code().length() > 46) {
                     throw new IllegalArgumentException("启用档案参照时，应用编码最长 46 位，参照追加 _REF 后缀");
                 }
+                // 档案参照是内部派生的 REFERENCE，名称需遵守参照 20 字上限。
+                String referenceName = settings.name().length() > 18
+                        ? settings.name().substring(0, 18) + "参照" : settings.name() + "参照";
                 Settings reference = new Settings(Kind.REFERENCE, settings.pc.archiveReference, settings.module(),
-                        settings.code() + "_REF", settings.name() + "参照", settings.javaPackage() + ".refer",
+                        settings.code() + "_REF", referenceName, settings.javaPackage() + ".refer",
                         settings.codeField(), settings.nameField(), settings.parentField(), settings.front(),
                         settings.java(),
                         false, false, false, "", "", "", "", "");

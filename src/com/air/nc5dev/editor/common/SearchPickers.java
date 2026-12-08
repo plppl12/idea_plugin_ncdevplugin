@@ -1,5 +1,7 @@
 package com.air.nc5dev.editor.common;
 
+import com.air.nc5dev.util.PinyinSearchUtil;
+
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -136,13 +138,21 @@ public final class SearchPickers {
         List<PickerItem> result = new ArrayList<>();
         for (Map.Entry<String, PickerItem> entry : byKey.entrySet()) {
             PickerItem original = entry.getValue();
-            result.add(new PickerItem(original.key(), original.label(), original.detail(), parents.get(entry.getKey())));
+            result.add(new PickerItem(original.key(), original.label(), original.detail(),
+                    parents.get(entry.getKey()), original.writeBack()));
         }
         return Collections.unmodifiableList(result);
     }
 
     private static boolean contains(String value, String needle) {
-        return value != null && value.toLowerCase(Locale.ROOT).contains(needle);
+        if (value == null) return false;
+        // 字段扩展为「原文 + 全拼 + 首字母」，中文、全拼、首字母三种输入都能命中。
+        // needle 在 matches 中已 trim + 小写；此处保持原文匹配不变，仅额外放开拼音。
+        String searchable = PinyinSearchUtil.searchable(value).toLowerCase(Locale.ROOT);
+        if (searchable.contains(needle)) return true;
+        // 全拼可检索串按字用空格分隔（ying yong fen lei），用户常连写输入（yingyongfenlei）。
+        // 去掉双方空白后再比较，覆盖连写全拼/首字母；中文与带空格输入仍由上面的原始比较覆盖。
+        return searchable.replaceAll("\\s+", "").contains(needle.replaceAll("\\s+", ""));
     }
 
     private static boolean isBlank(String value) {

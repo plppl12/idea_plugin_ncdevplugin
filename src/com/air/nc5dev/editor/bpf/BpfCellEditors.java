@@ -23,6 +23,7 @@ import java.awt.BorderLayout;
 import java.awt.Component;
 import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -69,12 +70,14 @@ final class BpfCellEditors {
     static final class ReferenceCellEditor extends AbstractCellEditor implements TableCellEditor {
         private final Project project;
         private final RefKind kind;
-        private final TextFieldWithBrowseButton field = new TextFieldWithBrowseButton();
+        // Swing 组件一律在构造器内创建，避免 JRebel 重载时 UI 初始化器抛错。
+        private final TextFieldWithBrowseButton field;
         private String value = "";
 
         ReferenceCellEditor(Project project, RefKind refKind) {
             this.project = project;
             this.kind = refKind == null ? RefKind.DATA_TYPE : refKind;
+            this.field = new TextFieldWithBrowseButton();
             field.getTextField().setColumns(18);
             // 避免按钮抢焦点触发 JTable 的 terminateEditOnFocusLost 提前结束编辑。
             field.getButton().setFocusable(false);
@@ -123,13 +126,17 @@ final class BpfCellEditors {
      */
     static final class TypeCellEditor extends AbstractCellEditor implements TableCellEditor {
         private final Project project;
-        private final ComboBox<String> types = new ComboBox<>(baseTypes().toArray(new String[0]));
-        private final JButton browse = new JButton("参照…");
-        private final JPanel panel = new JPanel(new BorderLayout(4, 0));
+        // Swing 组件一律在构造器内创建，避免 JRebel 重载时 UI 初始化器抛错。
+        private final ComboBox<String> types;
+        private final JButton browse;
+        private final JPanel panel;
         private String value = "";
 
         TypeCellEditor(Project project) {
             this.project = project;
+            this.types = new ComboBox<>(baseTypes().toArray(new String[0]));
+            this.browse = new JButton("参照…");
+            this.panel = new JPanel(new BorderLayout(4, 0));
             types.setEditable(true);
             browse.setFocusable(false);
             browse.setToolTipText("打开类型参照，选择工程内实体/枚举/业务接口");
@@ -197,7 +204,7 @@ final class BpfCellEditors {
     private static List<PickerItem> projectClasses(Project project) {
         List<VirtualFile> files = new ArrayList<>();
         if (project == null || project.isDisposed()) {
-            return files;
+            return Collections.emptyList();
         }
         try {
             ReadAction.run(() -> ProjectFileIndex.getInstance(project).iterateContent(file -> {
@@ -207,7 +214,7 @@ final class BpfCellEditors {
                 return true;
             }));
         } catch (Throwable ignored) {
-            return files;
+            return Collections.emptyList();
         }
         Map<String, PickerItem> byKey = new LinkedHashMap<>();
         for (VirtualFile file : files) {
@@ -241,7 +248,7 @@ final class BpfCellEditors {
     private static List<PickerItem> metadataTypes(Project project) {
         List<VirtualFile> files = new ArrayList<>();
         if (project == null || project.isDisposed()) {
-            return files;
+            return Collections.emptyList();
         }
         try {
             ReadAction.run(() -> ProjectFileIndex.getInstance(project).iterateContent(file -> {
@@ -251,7 +258,7 @@ final class BpfCellEditors {
                 return true;
             }));
         } catch (Throwable ignored) {
-            return files;
+            return Collections.emptyList();
         }
         Map<String, PickerItem> byKey = new LinkedHashMap<>();
         SAXParserFactory factory = SAXParserFactory.newInstance();

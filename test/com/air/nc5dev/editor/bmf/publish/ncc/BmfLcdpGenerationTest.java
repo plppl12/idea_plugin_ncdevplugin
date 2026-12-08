@@ -1,4 +1,4 @@
-package com.air.nc5dev.editor.bmf.publish.lcdp;
+package com.air.nc5dev.editor.bmf.publish.ncc;
 
 import com.air.nc5dev.editor.bmf.ddl.BmfDdlDialect;
 
@@ -255,7 +255,18 @@ final class BmfLcdpGenerationTest {
                             "CREATE TABLE bd_refinfo (",
                             "    pk_refinfo varchar(20) PRIMARY KEY, code varchar(50), name varchar(50),",
                             "    modulename varchar(50), refpath varchar(255), reftype integer,",
-                            "    istreelazyload char(1), resid varchar(50), dr integer, ts char(19)",
+                            "    istreelazyload char(1), resid varchar(50), dr integer, ts char(19),",
+                            "    refclass varchar(200), refsystem varchar(100), residpath varchar(100),",
+                            "    metadatanamespace varchar(100), metadatatypename varchar(100)",
+                            ")",
+                            ""));
+                statement.execute(String.join("\n",
+                            "CREATE TABLE cfy_ref_config (",
+                            "    pk_config varchar(20) PRIMARY KEY, code varchar(50), name varchar(50),",
+                            "    module varchar(50), componentid varchar(50), type integer,",
+                            "    pk_bd_refinfo varchar(20), ref_order integer, buildrtype integer,",
+                            "    config_json BLOB, creator varchar(20), creationtime char(19),",
+                            "    dr integer, ts char(19)",
                             ")",
                             ""));
                 connection.setAutoCommit(false);
@@ -333,13 +344,18 @@ final class BmfLcdpGenerationTest {
                  var sql = connection.createStatement()) {
                 sql.execute("CREATE TABLE sm_appregister (pk_appregister TEXT, code TEXT, name TEXT, own_module TEXT, "
                         + "parent_id TEXT, mdid TEXT, apptype INTEGER, dr INTEGER)");
+                sql.execute("CREATE TABLE dap_dapsystem (moduleid TEXT, systypecode TEXT, systypename TEXT, "
+                        + "parentcode TEXT, resid TEXT, def1 TEXT, islightmodule CHAR(1), dr INTEGER)");
                 sql.execute("CREATE TABLE sm_appmenuitem (pk_menuitem TEXT, menuitemcode TEXT, menuitemname TEXT, "
                         + "pk_menu TEXT, parentcode TEXT, dr INTEGER)");
                 sql.execute("CREATE TABLE sm_appmenureg (pk_menu TEXT, isdefault TEXT, dr INTEGER)");
                 sql.execute("CREATE TABLE bd_userdefrule (pk_userdefrule TEXT, code TEXT, name TEXT, parent_id TEXT, dr INTEGER)");
                 sql.execute("CREATE TABLE org_orgtype (pk_orgtype TEXT, name TEXT, dr INTEGER)");
+                sql.execute("INSERT INTO dap_dapsystem VALUES "
+                        + "('10','RIA','应用平台','~','M10',NULL,'Y',0),"
+                        + "('0022','RIASM','系统管理','10','M0022',NULL,'Y',0)");
                 sql.execute("INSERT INTO sm_appregister VALUES ('root','MD','建模平台','00',NULL,NULL,0,0),"
-                        + "('category','002201','预警平台','0022','root',NULL,0,0),"
+                        + "('category','002201','预警平台','0022','0022',NULL,0,0),"
                         + "('app','00220150','请购单','0022','category','component-1',1,0)");
                 sql.execute("INSERT INTO sm_appmenureg VALUES ('main','Y',0),('alternate','N',0)");
                 sql.execute("INSERT INTO sm_appmenuitem VALUES ('root','10','供应链','main',NULL,0),"
@@ -347,9 +363,11 @@ final class BmfLcdpGenerationTest {
                 sql.execute("INSERT INTO bd_userdefrule VALUES ('defs','DF','开发档案',NULL,0),('child','C','子项','defs',0)");
                 sql.execute("INSERT INTO org_orgtype VALUES ('BUSINESSUNIT00000000','业务单元',0)");
                 var categories = BmfLcdpReferences.load(connection, BmfLcdpReferences.Kind.APP_CATEGORY, "");
-                var category = BmfLcdpReferences.search(categories, "建模平台 预警").get(0);
-                assertEquals("category persists its primary key", "category", category.value);
+                var category = BmfLcdpReferences.search(categories, "预警平台").get(0);
+                assertEquals("category persists the code, not the primary key", "002201", category.value);
                 assertEquals("category carries the owning module code", "0022", category.scope);
+                assertEquals("category path walks dap_dapsystem then sm_appregister",
+                        "应用平台 / 系统管理 / 预警平台", category.path);
                 var menus = BmfLcdpReferences.load(connection, BmfLcdpReferences.Kind.PARENT_MENU, "");
                 var menu = BmfLcdpReferences.search(menus, "供应链 100006").get(0);
                 assertEquals("menu persists the item code", "100006", menu.value);
@@ -378,7 +396,8 @@ final class BmfLcdpGenerationTest {
                 var first = BmfLcdpPublish.publish(root, frontend, reference, null, false,
                         progress());
                 assertEquals("module script parent", root.resolve("script"), first.getParent());
-                assertTrue("timestamp within module", first.getFileName().toString().matches("[0-9]{14}"));
+                assertTrue("timestamp within module",
+                        first.getFileName().toString().matches("[0-9]{4}_[0-9]{2}_[0-9]{2}_[0-9]{2}_[0-9]{2}_[0-9]{2}"));
                 assertTrue("registration SQL was exported", Files.isRegularFile(first.resolve("02-register.sql")));
                 assertTrue("reference source is written under the frontend root",
                         Files.isRegularFile(frontend.resolve(BmfLcdpSources.frontRoot(reference) + "index.js")));

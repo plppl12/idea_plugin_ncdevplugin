@@ -1,4 +1,4 @@
-package com.air.nc5dev.editor.bmf.publish.lcdp;
+package com.air.nc5dev.editor.bmf.publish.ncc;
 
 import com.air.nc5dev.util.template.CodeTemplates;
 import com.alibaba.fastjson.JSON;
@@ -28,7 +28,8 @@ import java.util.stream.Stream;
 import java.util.stream.Collectors;
 
 final class BmfLcdpPublish {
-    private static final DateTimeFormatter STAMP = DateTimeFormatter.ofPattern("uuuuMMddHHmmss");
+    /** 发布脚本目录名：年_月_日_时_分_秒（如 2026_12_08_21_23_07）。 */
+    private static final DateTimeFormatter STAMP = DateTimeFormatter.ofPattern("uuuu_MM_dd_HH_mm_ss");
     private static final DateTimeFormatter NC_TIMESTAMP = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss");
     private static final String RECORD = "lcdp.properties";
 
@@ -78,7 +79,9 @@ final class BmfLcdpPublish {
         try (Stream<Path> directories = Files.list(script)) {
             List<History> result = new ArrayList<>();
             for (Path path : directories.sorted(Comparator.reverseOrder()).collect(Collectors.toList())) {
-                if (!path.getFileName().toString().matches("[0-9]{14}") || !Files.isRegularFile(path.resolve(RECORD))) {
+                // 兼容新的 年_月_日_时_分_秒 目录名与旧版 14 位时间戳。
+                if (!path.getFileName().toString().matches("[0-9]{4}_[0-9]{2}_[0-9]{2}_[0-9]{2}_[0-9]{2}_[0-9]{2}|[0-9]{14}")
+                        || !Files.isRegularFile(path.resolve(RECORD))) {
                     continue;
                 }
                 Properties properties = new Properties();
@@ -328,7 +331,7 @@ final class BmfLcdpPublish {
         if (settings.kind() == BmfLcdpPlan.Kind.DESKTOP) {
             List<Registration> result = new ArrayList<>();
             if (settings.registerApp()) {
-                result.addAll(appRegistration(plan));
+                result.addAll(appRegistration(plan, false));
             }
             if (plan.archiveReference != null) {
                 result.addAll(registrations(plan.archiveReference));
@@ -341,37 +344,171 @@ final class BmfLcdpPublish {
             }
             return result;
         }
-        if (settings.kind() != BmfLcdpPlan.Kind.REFERENCE || !settings.front()) {
-            return List.of();
+        if (settings.kind() == BmfLcdpPlan.Kind.MOBILE) {
+            // 官方移动代码定制同样写 sm_appregister（fun_property=3），但没有菜单/page_config。
+            return settings.registerApp() ? appRegistration(plan, true) : List.of();
         }
-        int type;
-        switch (settings.layout()) {
-            case TREE_CARD:
-                type = 1;
-                break;
-            case TREE_GRID:
-                type = 2;
-                break;
-            default:
-                type = 0;
+        if (settings.kind() == BmfLcdpPlan.Kind.REFERENCE && settings.front()) {
+            return referenceRegistration(plan);
         }
-        String id = referenceId(plan);
-        String path = BmfLcdpSources.frontRoot(plan).substring("hotwebs/src/".length()) + "index";
-        return List.of(upsert(plan, "bd_refinfo", "pk_refinfo", id, Map.of(
-                "code", literal(plan, settings.code()), "name", literal(plan, settings.name()),
-                "modulename", literal(plan, settings.module()), "refpath", literal(plan, path),
-                "reftype", Integer.toString(type), "istreelazyload", "'N'", "resid", literal(plan, settings.code()))));
+        return List.of();
     }
 
-    private static List<Registration> appRegistration(BmfLcdpPlan plan) {
+    /** reference type：0 表型、1 树型、2 树表型，与官方参照配置卡片一致。 */
+    private static int referenceType(BmfLcdpPlan plan) {
+        switch (plan.settings.layout()) {
+            case TREE_CARD:
+                return 1;
+            case TREE_GRID:
+                return 2;
+            default:
+                return 0;
+        }
+    }
+
+    /**
+     * 官方参照生成器写库：bd_refinfo（参照元数据）+ cfy_ref_config（低代码参照配置）。
+     * config_json 保存 lefttree 与展示字段列，BLOB 按方言生成二进制字面量。
+     */
+    private static List<Registration> referenceRegistration(BmfLcdpPlan plan) {
+        var settings = plan.settings;
+        String id = referenceId(plan);
+        String type = Integer.toString(referenceType(plan));
+        String path = BmfLcdpSources.frontRoot(plan).substring("hotwebs/src/".length()) + "index";
+        String module = settings.moduleCode().isBlank() ? settings.module() : settings.moduleCode();
+        String voClass = plan.head.voClass();
+        int dot = voClass.lastIndexOf('.');
+        String namespace = dot < 0 ? "" : voClass.substring(0, dot);
+        String simpleName = dot < 0 ? voClass : voClass.substring(dot + 1);
+
+        Map<String, String> refInfo = new LinkedHashMap<>();
+        refInfo.put("code", literal(plan, settings.code()));
+        refInfo.put("name", literal(plan, settings.name()));
+        refInfo.put("modulename", literal(plan, module));
+        refInfo.put("refpath", literal(plan, path));
+        refInfo.put("reftype", type);
+        refInfo.put("istreelazyload", "'N'");
+        refInfo.put("refclass", "NULL");
+        refInfo.put("refsystem", "NULL");
+        refInfo.put("resid", literal(plan, "~"));
+        refInfo.put("residpath", "NULL");
+        refInfo.put("metadatanamespace", literal(plan, namespace));
+        refInfo.put("metadatatypename", literal(plan, simpleName));
+        List<Registration> result = new ArrayList<>();
+        result.add(upsert(plan, "bd_refinfo", "pk_refinfo", id, refInfo));
+
+        Map<String, Object> lefttree = new LinkedHashMap<>();
+        String parent = settings.parentField();
+        lefttree.put("refpk", parent);
+        lefttree.put("refcode", parent);
+        lefttree.put("refname", parent);
+        List<Map<String, String>> columns = new ArrayList<>();
+        for (BmfLcdpPlan.PageField field : plan.head.pageFields) {
+            if (field.primary || "ts".equalsIgnoreCase(field.code) || "dr".equalsIgnoreCase(field.code)) {
+                continue;
+            }
+            Map<String, String> column = new LinkedHashMap<>();
+            column.put("code", field.code);
+            column.put("name", field.label.isEmpty() ? field.code : field.label);
+            columns.add(column);
+        }
+        if (columns.isEmpty()) {
+            Map<String, String> column = new LinkedHashMap<>();
+            column.put("code", settings.codeField());
+            column.put("name", settings.nameField());
+            columns.add(column);
+        }
+        Map<String, Object> config = new LinkedHashMap<>();
+        config.put("lefttree", lefttree);
+        config.put("columns", columns);
+        String json = JSON.toJSONString(config);
+
+        Map<String, String> configRow = new LinkedHashMap<>();
+        configRow.put("code", literal(plan, settings.code()));
+        configRow.put("name", literal(plan, settings.name()));
+        configRow.put("module", literal(plan, module));
+        configRow.put("componentid", literal(plan, plan.component));
+        configRow.put("type", type);
+        configRow.put("pk_bd_refinfo", literal(plan, id));
+        configRow.put("ref_order", "0");
+        configRow.put("buildrtype", "1");
+        configRow.put("config_json", blobLiteral(plan, json));
+        configRow.put("creator", literal(plan, "~"));
+        configRow.put("creationtime", literal(plan, NC_TIMESTAMP.format(plan.generatedAt)));
+        result.add(upsert(plan, "cfy_ref_config", "pk_config", id, configRow));
+        return result;
+    }
+
+    /** CONFIG_JSON 是 BLOB：按方言把 JSON 文本转换为可写库的二进制字面量。 */
+    private static String blobLiteral(BmfLcdpPlan plan, String json) {
+        byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
+        if (bytes.length > 1900 && (plan.dialect == BmfDdlDialect.ORACLE || plan.dialect == BmfDdlDialect.DM)) {
+            throw new IllegalArgumentException("参照展示字段过多，config_json 超过 Oracle VARCHAR2 单次转换上限");
+        }
+        switch (plan.dialect) {
+            case ORACLE:
+            case DM:
+                return "utl_raw.cast_to_raw(" + literal(plan, json) + ")";
+            case SQLSERVER:
+                return "CONVERT(VARBINARY(MAX), " + literal(plan, json) + ")";
+            case POSTGRESQL:
+            case KINGBASE:
+                StringBuilder hex = new StringBuilder(bytes.length * 2);
+                for (byte value : bytes) {
+                    hex.append(String.format(Locale.ROOT, "%02X", value & 0xFF));
+                }
+                // X'..' 是 SQL 标准十六进制字面量，PostgreSQL/KingBase 与回归测试使用的 SQLite 都支持。
+                return "X'" + hex + "'";
+            default:
+                return "CAST(" + literal(plan, json) + " AS BINARY)";
+        }
+    }
+
+    /**
+     * 官方 sm_appregister 默认列：height/width=1、image_src=default、uselicense_load=Y、
+     * pk_group='~'、iscauserusable=N、fun_property=0、iscopypage=N，外加 creator/creationtime。
+     * appclass 写回的是分类 code，parent_id 在库里存 pk，因此执行时按 code 反查。
+     */
+    private static Map<String, String> appRegisterValues(BmfLcdpPlan plan, boolean mobile) {
+        var settings = plan.settings;
+        Map<String, String> values = new LinkedHashMap<>();
+        values.put("code", literal(plan, settings.code()));
+        values.put("name", literal(plan, settings.name()));
+        values.put("apptype", "1");
+        values.put("funtype", Integer.toString(settings.pc.functionType.ordinal()));
+        values.put("fun_property", mobile ? "3" : "0");
+        values.put("own_module", literal(plan, settings.moduleCode()));
+        values.put("parent_id", appCategoryPk(plan, settings.appCategory()));
+        values.put("orgtypecode", literal(plan, settings.orgType()));
+        values.put("resid", literal(plan, "APP" + settings.code()));
+        values.put("isenable", "'Y'");
+        values.put("mdid", literal(plan, plan.component));
+        values.put("height", "1");
+        values.put("width", "1");
+        values.put("image_src", literal(plan, "default"));
+        values.put("uselicense_load", "'Y'");
+        values.put("pk_group", literal(plan, "~"));
+        values.put("iscauserusable", "'N'");
+        values.put("iscopypage", "'N'");
+        values.put("creator", literal(plan, "~"));
+        values.put("creationtime", literal(plan, NC_TIMESTAMP.format(plan.generatedAt)));
+        return values;
+    }
+
+    /** appclass 值（code）→ sm_appregister.pk_appregister，供 parent_id 在 SQL 执行期解析。 */
+    private static String appCategoryPk(BmfLcdpPlan plan, String code) {
+        return "(SELECT MIN(p.pk_appregister) FROM sm_appregister p WHERE p.code = " + literal(plan, code)
+                + " AND p.apptype NOT IN (1, 2) AND COALESCE(p.dr, 0) = 0)";
+    }
+
+    private static List<Registration> appRegistration(BmfLcdpPlan plan, boolean mobile) {
         var settings = plan.settings;
         String id = recordId(plan, "app");
         List<Registration> result = new ArrayList<>();
-        result.add(upsert(plan, "sm_appregister", "pk_appregister", id, Map.of(
-                "code", literal(plan, settings.code()), "name", literal(plan, settings.name()), "apptype", "1",
-                "funtype", Integer.toString(settings.pc.functionType.ordinal()), "own_module", literal(plan, settings.moduleCode()),
-                "parent_id", literal(plan, settings.appCategory()), "orgtypecode", literal(plan, settings.orgType()),
-                "isenable", "'Y'", "mdid", literal(plan, plan.component))));
+        result.add(upsert(plan, "sm_appregister", "pk_appregister", id, appRegisterValues(plan, mobile)));
+        if (mobile) {
+            return result;
+        }
         String pagePath = "/nccloud/resources/" + BmfLcdpSources.frontRoot(plan).substring("hotwebs/src/".length())
                 + "index.html";
         result.add(upsert(plan, "sm_apppage", "pk_apppage", recordId(plan, "page"), Map.of(
@@ -387,6 +524,7 @@ final class BmfLcdpPublish {
                     "btnorder", Integer.toString(++order), "btncolor", "'button_secondary'", "btntype", "'general_btn'",
                     "isenable", "'Y'", "iskeyfunc", "'N'")));
         }
+        // 官方 DESKTOP：pmenucode 写 parentcode（上级菜单项 code），pk_menu 取默认启用菜单。
         if (!settings.menuParent().isBlank()) {
             String parent = literal(plan, settings.menuParent());
             String menuCode = settings.pc.menuCode.isBlank() ? settings.code() : settings.pc.menuCode;
@@ -728,13 +866,21 @@ final class BmfLcdpPublish {
                 }
             }
         }
+        // appclass 写回 code：按 code 反查 pk，且必须属于当前应用注册模块（恢复严格校验）。
         try (var statement = connection.prepareStatement(
-                "SELECT pk_appregister FROM sm_appregister WHERE pk_appregister = ? AND own_module = ?"
-                        + " AND apptype = 0 AND COALESCE(dr, 0) = 0")) {
+                "SELECT pk_appregister, own_module FROM sm_appregister WHERE code = ?"
+                        + " AND apptype NOT IN (1, 2) AND COALESCE(dr, 0) = 0")) {
             statement.setString(1, settings.appCategory());
-            statement.setString(2, settings.moduleCode());
             try (var rows = statement.executeQuery()) {
-                if (!rows.next()) {
+                boolean found = false;
+                while (rows.next()) {
+                    String ownModule = rows.getString(2);
+                    if (ownModule == null || ownModule.isBlank() || ownModule.equals(settings.moduleCode())) {
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found) {
                     throw new SQLException("找不到指定模块下的应用分类：" + settings.appCategory());
                 }
             }
@@ -789,6 +935,17 @@ final class BmfLcdpPublish {
                 }
             }
         }
+        try (var statement = connection.prepareStatement(
+                "SELECT pk_config FROM cfy_ref_config WHERE COALESCE(dr, 0) = 0 AND UPPER(code) = UPPER(?)")) {
+            statement.setString(1, plan.settings.code());
+            try (var rows = statement.executeQuery()) {
+                while (rows.next()) {
+                    if (!referenceId(plan).equals(rows.getString(1).trim())) {
+                        throw new SQLException("目标库已存在同编码的参照配置：" + plan.settings.code());
+                    }
+                }
+            }
+        }
     }
 
     static Connection connect(NCDataSourceVO source) throws SQLException {
@@ -826,6 +983,11 @@ final class BmfLcdpPublish {
         }
     }
 
+    /** 脚本目录名（年_月_日_时_分_秒），预览与落盘共用同一格式。 */
+    static String scriptStamp(LocalDateTime time) {
+        return STAMP.format(time);
+    }
+
     static Path newDirectory(Path root) throws IOException {
         Path script = root.resolve("script");
         if (Files.isSymbolicLink(script)) {
@@ -835,15 +997,18 @@ final class BmfLcdpPublish {
         if (!script.toRealPath().startsWith(root)) {
             throw new IOException("脚本目录超出所属模块：" + script);
         }
+        // 正常路径完全不变：直接以当前时间建目录；仅当目录已存在时顺延 1 秒重试。
+        // 最多顺延 300 秒，超限抛回原始 FileAlreadyExistsException，避免异常数据死循环。
         LocalDateTime time = LocalDateTime.now();
-        for (int index = 0; index < 60; index++) {
+        FileAlreadyExistsException conflict = null;
+        for (int index = 0; index <= 300; index++) {
             try {
-                return Files.createDirectory(script.resolve(STAMP.format(time.plusSeconds(index))));
+                return Files.createDirectory(script.resolve(scriptStamp(time.plusSeconds(index))));
             } catch (FileAlreadyExistsException occupied) {
-                // Another publish reserved this timestamp.
+                conflict = occupied;
             }
         }
-        throw new IOException("无法分配发布脚本目录：" + script);
+        throw conflict;
     }
 
     private static void save(Path directory, BmfLcdpPlan plan, String state) throws IOException {

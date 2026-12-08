@@ -240,6 +240,17 @@ public final class BpfDocument {
         BpfAttrs.set(element, "visibility", "public");
         BpfAttrs.set(element, "logtype", "ADD");
         BpfAttrs.set(element, "needlog", "true");
+        // 官方 busioperation 默认属性：新建即写全，保证 XML 往返不丢失结构。
+        BpfAttrs.set(element, "dataType", "");
+        BpfAttrs.set(element, "dbtype", "");
+        BpfAttrs.set(element, "fullClassName", "");
+        BpfAttrs.set(element, "resid", "");
+        BpfAttrs.set(element, "typeName", "");
+        BpfAttrs.set(element, "typeDisplayName", "");
+        BpfAttrs.set(element, "isAuthorization", "true");
+        BpfAttrs.set(element, "isBusiActivity", "false");
+        BpfAttrs.set(element, "description", "");
+        BpfAttrs.set(element, "help", "");
         element.addElement("refoperationlist");
         markChanged(element, true);
         return new BpfBusiOperation(element);
@@ -277,6 +288,14 @@ public final class BpfDocument {
         BpfAttrs.set(element, "displayName", name == null ? "" : name);
         BpfAttrs.set(element, "dataTypeStyle", "SINGLE");
         BpfAttrs.set(element, "visibility", "public");
+        // 官方 operation 默认属性，与 poarrive.bpf 常见取值一致。
+        BpfAttrs.set(element, "isAggVOReturn", "false");
+        BpfAttrs.set(element, "methodException", "nc.vo.pub.BusinessException");
+        BpfAttrs.set(element, "transKind", "NEVER");
+        BpfAttrs.set(element, "defclassname", "");
+        BpfAttrs.set(element, "forBusinessEntity", "N");
+        BpfAttrs.set(element, "resid", "");
+        BpfAttrs.set(element, "versionType", "0");
         element.addElement("paramlist");
         markChanged(element, true);
         return new BpfOperation(element);
@@ -294,6 +313,14 @@ public final class BpfDocument {
         BpfAttrs.set(element, "displayName", name == null ? "" : name);
         BpfAttrs.set(element, "dataType", "");
         BpfAttrs.set(element, "dataTypeStyle", "SINGLE");
+        // 官方 parameter 默认属性，与 poarrive.bpf 常见取值一致。
+        BpfAttrs.set(element, "dbtype", "");
+        BpfAttrs.set(element, "paramTypeForLog", "0");
+        BpfAttrs.set(element, "paramdefclassname", "");
+        BpfAttrs.set(element, "typeName", "");
+        BpfAttrs.set(element, "typeDisplayName", "");
+        BpfAttrs.set(element, "isAggVO", "false");
+        BpfAttrs.set(element, "versionType", "0");
         int previousSequence = operation.parameters().stream().filter(parameter -> parameter.element() != element)
                 .mapToInt(BpfParameter::sequence).max().orElse(-1);
         BpfAttrs.set(element, "sequence", Integer.toString(previousSequence + 1));
