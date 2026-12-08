@@ -46,6 +46,10 @@ final class BmfLcdpPcPages {
             buttons.put("Enable", "启用");
             buttons.put("Disable", "停用");
         }
+        if (settings.pc.spreadsheet) {
+            buttons.put("Import", "Excel 导入");
+            buttons.put("Export", "Excel 导出");
+        }
         return buttons;
     }
 
@@ -85,11 +89,15 @@ final class BmfLcdpPcPages {
             model.put("embeddedReports", settings.pc.embeddedReports);
             model.put("approvalFlow", settings.pc.approvalFlow);
             model.put("archiveStatus", settings.pc.archiveStatus);
+            model.put("spreadsheet", settings.pc.spreadsheet);
             model.put("registerButtons", settings.registerApp() && !buttons(settings).isEmpty());
             model.put("billType", JSON.toJSONString(settings.billType()));
             model.put("appCode", JSON.toJSONString(settings.code()));
             plan.files.put(BmfLcdpSources.frontRoot(plan) + "index.js", BmfLcdpTemplates.render("bill.js", model));
             generateFrontDependencies(plan);
+        }
+        if (settings.pc.spreadsheet) {
+            BmfLcdpSpreadsheet.generate(plan);
         }
         if (settings.java()) {
             var headClass = BmfCanvasCodeGeneration.requireQualifiedName(plan.head.voClass(), "主实体 VO 类名");

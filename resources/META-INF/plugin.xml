@@ -643,6 +643,7 @@
         <notificationGroup id="com.air.nc5dev.tool.plugin.nc5devtool" displayType="STICKY_BALLOON"/>
         <!--        监听项目打开操作-->
         <postStartupActivity implementation="com.air.nc5dev.listeners.ProjectOpenListener"/>
+        <postStartupActivity implementation="com.air.nc5dev.editor.common.SwingDefaultsInstaller"/>
 
         <!--        搜索NCC URL路径的窗口注册
         <toolWindow id="NCCloud Action请求地址映射搜索" anchor="right"

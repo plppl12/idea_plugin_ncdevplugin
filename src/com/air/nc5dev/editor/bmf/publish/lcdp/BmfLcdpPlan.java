@@ -87,6 +87,7 @@ public final class BmfLcdpPlan {
         final boolean codeRule;
         final String userDefCategory;
         final boolean openApi;
+        final boolean spreadsheet;
 
         PcOptions(FunctionType functionType, String menuCode, String menuName) {
             this(functionType, menuCode, menuName, false, false);
@@ -132,6 +133,13 @@ public final class BmfLcdpPlan {
         PcOptions(FunctionType functionType, String menuCode, String menuName, boolean attachments, boolean printing,
                   boolean listDetails, boolean embeddedReports, boolean approvalFlow, Layout archiveReference,
                   boolean archiveStatus, boolean codeRule, String userDefCategory, boolean openApi) {
+            this(functionType, menuCode, menuName, attachments, printing, listDetails, embeddedReports, approvalFlow,
+                    archiveReference, archiveStatus, codeRule, userDefCategory, openApi, false);
+        }
+
+        PcOptions(FunctionType functionType, String menuCode, String menuName, boolean attachments, boolean printing,
+                  boolean listDetails, boolean embeddedReports, boolean approvalFlow, Layout archiveReference,
+                  boolean archiveStatus, boolean codeRule, String userDefCategory, boolean openApi, boolean spreadsheet) {
             if (!menuCode.matches("[A-Za-z0-9_]{0,50}")) {
                 throw new IllegalArgumentException("菜单项编码只允许字母、数字和下划线，最长 50 位");
             }
@@ -151,6 +159,7 @@ public final class BmfLcdpPlan {
             }
             this.userDefCategory = userDefCategory;
             this.openApi = openApi;
+            this.spreadsheet = spreadsheet;
             if (archiveReference == Layout.MASTER_DETAIL) {
                 throw new IllegalArgumentException("档案参照需要选择表型、树型或树表型");
             }
@@ -166,13 +175,14 @@ public final class BmfLcdpPlan {
                     && attachments == other.attachments && printing == other.printing && listDetails == other.listDetails
                     && embeddedReports == other.embeddedReports && approvalFlow == other.approvalFlow
                     && archiveReference == other.archiveReference && archiveStatus == other.archiveStatus
-                    && codeRule == other.codeRule && userDefCategory.equals(other.userDefCategory) && openApi == other.openApi;
+                    && codeRule == other.codeRule && userDefCategory.equals(other.userDefCategory) && openApi == other.openApi
+                    && spreadsheet == other.spreadsheet;
         }
 
         @Override
         public int hashCode() {
             return Objects.hash(functionType, menuCode, menuName, attachments, printing, listDetails, embeddedReports,
-                    approvalFlow, archiveReference, archiveStatus, codeRule, userDefCategory, openApi);
+                    approvalFlow, archiveReference, archiveStatus, codeRule, userDefCategory, openApi, spreadsheet);
         }
     }
 

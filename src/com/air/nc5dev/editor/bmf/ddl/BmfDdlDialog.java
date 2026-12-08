@@ -4,6 +4,7 @@ import com.air.nc5dev.ui.DialogForm;
 import com.air.nc5dev.ui.TemporaryDatabaseDialog;
 import com.air.nc5dev.util.NCPropXmlUtil;
 import com.air.nc5dev.util.idea.LogUtil;
+import com.air.nc5dev.editor.common.SwingDefaults;
 import com.air.nc5dev.editor.database.DatabaseConnections;
 import com.air.nc5dev.editor.database.DatabaseTargetPicker;
 import com.air.nc5dev.util.jdbc.ConnectionUtil;
@@ -37,6 +38,11 @@ import java.util.function.Function;
  * 方言可在这里直接切，切换后重建计划并执行对应方言的 SQL，六种主流数据库都支持直连执行。
  */
 public final class BmfDdlDialog extends DialogWrapper {
+    // 主题缺少 Swing UI 委托时先补齐，避免字段初始化器里的下拉框构造期抛 Error。
+    static {
+        SwingDefaults.install();
+    }
+
     private final Project project;
     /** 按方言重建建表计划；为空表示只能执行当前方言。 */
     private final Function<BmfDdlDialect, BmfDdlPlan> planner;

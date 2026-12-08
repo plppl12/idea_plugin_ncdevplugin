@@ -124,7 +124,7 @@ final class BmfLcdpGenerationTest {
                 "nccloud.web.sample.features", "code", "name", "pid", true, true, true, false, false,
                 "1088", "GROUP123", "GLOBLE00000000000000", "PARENT08", "20",
                 new BmfLcdpPlan.PcOptions(BmfLcdpPlan.FunctionType.BUSINESS, "", "", true, true, true, true, true,
-                        BmfLcdpPlan.Layout.TREE_GRID, true, true, "DEFCATEGORY", true)),
+                        BmfLcdpPlan.Layout.TREE_GRID, true, true, "DEFCATEGORY", true, true)),
                 BmfDdlDialect.ORACLE);
         run("PC options bind list detail, reports and approval to the corresponding runtime dependencies", () -> {
             String front = file(featured, "main/index.js");
@@ -169,6 +169,13 @@ final class BmfLcdpGenerationTest {
             assertContains("OpenAPI checks ownership of child rows", api, "existing.remove(entry.pk)");
             assertContains("OpenAPI scopes bill lookup to the calling group", api,
                     "currentGroup().equals(bill.getParentVO().getAttributeValue(\"pk_group\"))");
+            assertContains("spreadsheet feature exposes an import button", front, "Excel 导入");
+            assertContains("spreadsheet feature registers an export button", BmfLcdpPublish.registrationSql(featured), "'Export'");
+            assertContains("imports through the bill save script entry", file(featured, "BillSpreadsheetAction.java"),
+                    "BillActionSupport.save(record)");
+            assertContains("groups child rows by the workbook link", file(featured, "BillSpreadsheetAction.java"),
+                    "children.getOrDefault(entry.getKey()");
+            assertNotContains("unchecked spreadsheet is omitted", file(bill, "main/index.js"), "Excel 导入");
             assertNotContains("unselected features are omitted", file(bill, "main/index.js"), "loadListDetails =");
         });
         run("Early NCC uses the native Action interface when the code platform base class is absent", () -> {
@@ -319,6 +326,49 @@ final class BmfLcdpGenerationTest {
                 sql.execute("INSERT INTO sm_appmenuitem VALUES ('pk', 'PARENT02', 0)");
                 assertEquals("multiple parents leave the choice blank", null,
                         BmfLcdpPublish.publishedApplication(connection, "component-1", "demo1").menuParent);
+            }
+        });
+        run("Configuration references search by code, name and path and select from the default menu", () -> {
+            try (var connection = java.sql.DriverManager.getConnection("jdbc:sqlite::memory:");
+                 var sql = connection.createStatement()) {
+                sql.execute("CREATE TABLE sm_appregister (pk_appregister TEXT, code TEXT, name TEXT, own_module TEXT, "
+                        + "parent_id TEXT, mdid TEXT, apptype INTEGER, dr INTEGER)");
+                sql.execute("CREATE TABLE sm_appmenuitem (pk_menuitem TEXT, menuitemcode TEXT, menuitemname TEXT, "
+                        + "pk_menu TEXT, parentcode TEXT, dr INTEGER)");
+                sql.execute("CREATE TABLE sm_appmenureg (pk_menu TEXT, isdefault TEXT, dr INTEGER)");
+                sql.execute("CREATE TABLE bd_userdefrule (pk_userdefrule TEXT, code TEXT, name TEXT, parent_id TEXT, dr INTEGER)");
+                sql.execute("CREATE TABLE org_orgtype (pk_orgtype TEXT, name TEXT, dr INTEGER)");
+                sql.execute("INSERT INTO sm_appregister VALUES ('root','MD','建模平台','00',NULL,NULL,0,0),"
+                        + "('category','002201','预警平台','0022','root',NULL,0,0),"
+                        + "('app','00220150','请购单','0022','category','component-1',1,0)");
+                sql.execute("INSERT INTO sm_appmenureg VALUES ('main','Y',0),('alternate','N',0)");
+                sql.execute("INSERT INTO sm_appmenuitem VALUES ('root','10','供应链','main',NULL,0),"
+                        + "('child','100006','业务初始化','main','10',0),('dup','100006','旧位置','alternate',NULL,0)");
+                sql.execute("INSERT INTO bd_userdefrule VALUES ('defs','DF','开发档案',NULL,0),('child','C','子项','defs',0)");
+                sql.execute("INSERT INTO org_orgtype VALUES ('BUSINESSUNIT00000000','业务单元',0)");
+                var categories = BmfLcdpReferences.load(connection, BmfLcdpReferences.Kind.APP_CATEGORY, "");
+                var category = BmfLcdpReferences.search(categories, "建模平台 预警").get(0);
+                assertEquals("category persists its primary key", "category", category.value);
+                assertEquals("category carries the owning module code", "0022", category.scope);
+                var menus = BmfLcdpReferences.load(connection, BmfLcdpReferences.Kind.PARENT_MENU, "");
+                var menu = BmfLcdpReferences.search(menus, "供应链 100006").get(0);
+                assertEquals("menu persists the item code", "100006", menu.value);
+                assertEquals("menu displays the parent path", "供应链 / 业务初始化", menu.path);
+                assertTrue("non-default menu is excluded", BmfLcdpReferences.search(menus, "旧位置").isEmpty());
+                try (var location = connection.prepareStatement(BmfLcdpTemplates.render("parent-menu-location.sql", Map.of("code", "?")))) {
+                    location.setString(1, menu.value);
+                    try (var locations = location.executeQuery()) {
+                        assertTrue("selected menu is resolved", locations.next());
+                        assertEquals("registration uses the default menu", "main", locations.getString(1));
+                        assertTrue("other menu with same item code is ignored", !locations.next());
+                    }
+                }
+                assertEquals("configured org type labels are available", "业务单元",
+                        BmfLcdpReferences.load(connection, BmfLcdpReferences.Kind.ORG_TYPE, "").get(0).name);
+                assertEquals("only top-level custom categories can be selected", 1,
+                        BmfLcdpReferences.load(connection, BmfLcdpReferences.Kind.USER_DEF_CATEGORY, "").size());
+                assertEquals("published app reference filters by current BMF", "00220150",
+                        BmfLcdpReferences.load(connection, BmfLcdpReferences.Kind.PUBLISHED_APP, "component-1").get(0).value);
             }
         });
         run("Offline publishing preserves custom rules and reloads module history", () -> {

@@ -1,6 +1,7 @@
 package com.air.nc5dev.editor.bmf.canvas;
 
 import com.air.nc5dev.editor.bmf.reference.BmfRefInfoCatalog;
+import com.air.nc5dev.editor.common.SwingDefaults;
 
 import com.air.nc5dev.ui.DialogForm;
 import com.air.nc5dev.util.meta.consts.PropertyDataTypeEnum;
@@ -32,7 +33,7 @@ final class BmfFieldBatchEditDialog extends DialogWrapper {
     // 部分主题缺少下拉弹层 UI，初始化控件前补齐 IDEA 未提供的组件委托。
     // Fill missing popup UI delegates before constructing the IDEA combo boxes.
     static {
-        BmfCanvasPanel.ensureSwingUiKeys();
+        SwingDefaults.install();
     }
 
     private final BmfCanvasDocument document;

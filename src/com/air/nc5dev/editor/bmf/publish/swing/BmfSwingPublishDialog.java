@@ -2,6 +2,7 @@ package com.air.nc5dev.editor.bmf.publish.swing;
 
 import com.air.nc5dev.editor.bmf.canvas.BmfCanvasDocument;
 import com.air.nc5dev.editor.bmf.ddl.BmfDdlDialect;
+import com.air.nc5dev.editor.common.SwingDefaults;
 
 import com.air.nc5dev.editor.database.DatabaseConnections;
 import com.air.nc5dev.editor.database.DatabaseTargetPicker;
@@ -52,6 +53,11 @@ import java.util.function.Supplier;
 import static com.air.nc5dev.editor.bmf.canvas.BmfCanvasDocument.attr;
 
 public final class BmfSwingPublishDialog extends DialogWrapper {
+    // 主题缺少 Swing UI 委托时先补齐，避免字段初始化器里的下拉框构造期抛 Error。
+    static {
+        SwingDefaults.install();
+    }
+
     private static final String TITLE = "Swing前端模式(NC65模式)";
 
     private final Project project;
@@ -418,6 +424,7 @@ public final class BmfSwingPublishDialog extends DialogWrapper {
 
     public static void open(Project project, VirtualFile file, String snapshot, Supplier<String> current) {
         try {
+            SwingDefaults.install();
             BmfSwingPublishDialog form = new BmfSwingPublishDialog(project, file, BmfCanvasDocument.read(snapshot));
             boolean previewRequested = form.showAndGet();
             form.savePreferences();
@@ -428,8 +435,10 @@ public final class BmfSwingPublishDialog extends DialogWrapper {
             BmfDdlDialect dialect = (BmfDdlDialect) form.dialects.getSelectedItem();
             prepare(project, file, snapshot, current, request, output, dialect, form.register.isSelected() ? selected : null,
                     form.register.isSelected() && form.backup.isSelected(), form.replace.isSelected());
-        } catch (Exception error) {
-            report(project, "打开失败", error, null);
+        } catch (VirtualMachineError | ThreadDeath fatal) {
+            throw fatal;
+        } catch (Throwable error) {
+            report(project, "打开失败", error instanceof Exception ? (Exception) error : new IllegalStateException(error), null);
         }
     }
 

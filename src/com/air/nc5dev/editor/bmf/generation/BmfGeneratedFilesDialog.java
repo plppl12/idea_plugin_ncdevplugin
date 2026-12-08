@@ -3,6 +3,7 @@ package com.air.nc5dev.editor.bmf.generation;
 import com.air.nc5dev.editor.bmf.ddl.BmfDdlDialect;
 import com.air.nc5dev.editor.bmf.ddl.BmfDdlDialog;
 import com.air.nc5dev.editor.bmf.ddl.BmfDdlPlan;
+import com.air.nc5dev.editor.common.SwingDefaults;
 
 import com.air.nc5dev.util.FilePickUtil;
 import com.intellij.openapi.ide.CopyPasteManager;
@@ -41,6 +42,11 @@ import java.util.function.Function;
  * 生成物预览：Java 源码多文件（可切 Lombok/生成范围），或按方言生成的建表脚本（可切方言、导出、直接执行）。
  */
 public final class BmfGeneratedFilesDialog extends DialogWrapper {
+    // 主题缺少 Swing UI 委托时先补齐，避免字段初始化器里的下拉框构造期抛 Error。
+    static {
+        SwingDefaults.install();
+    }
+
     /** Java 源码生成选项。 */
     public static final class Options {
         public final boolean lombok;

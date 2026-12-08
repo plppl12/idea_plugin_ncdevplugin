@@ -2,8 +2,10 @@ package com.air.nc5dev.editor.bmf.publish.lcdp;
 
 import com.air.nc5dev.editor.bmf.canvas.BmfCanvasDocument;
 import com.air.nc5dev.editor.bmf.ddl.BmfDdlDialect;
+import com.air.nc5dev.editor.bmf.generation.BmfCanvasCodeGeneration;
 import com.air.nc5dev.editor.bmf.generation.BmfJavaOutput;
 
+import com.air.nc5dev.editor.common.SwingDefaults;
 import com.air.nc5dev.editor.database.DatabaseTargetPicker;
 import com.air.nc5dev.enums.NcVersionEnum;
 import com.air.nc5dev.util.ProjectNCConfigUtil;
@@ -38,16 +40,23 @@ import java.awt.Dimension;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 import static com.air.nc5dev.editor.bmf.canvas.BmfCanvasDocument.attr;
 
 public final class BmfLcdpDialog extends DialogWrapper {
+    // 主题缺少 Swing UI 委托时先补齐，避免字段初始化器里的下拉框构造期抛 Error。
+    static {
+        SwingDefaults.install();
+    }
+
     private final Project project;
     private final BmfLcdpPlan.Kind kind;
     private final ComboBox<BmfLcdpPlan.Layout> layout;
@@ -56,9 +65,9 @@ public final class BmfLcdpDialog extends DialogWrapper {
     private final JBTextField name = new JBTextField(24);
     private final JBTextField javaPackage = new JBTextField(24);
     private final JBTextField moduleCode = new JBTextField(24);
-    private final JBTextField appCategory = new JBTextField(24);
-    private final JBTextField orgType = new JBTextField(24);
-    private final JBTextField menuParent = new JBTextField(24);
+    private final BmfLcdpReferencePicker.Field appCategory = new BmfLcdpReferencePicker.Field();
+    private final ComboBox<BmfLcdpReferences.Choice> orgType = new ComboBox<>();
+    private final BmfLcdpReferencePicker.Field menuParent = new BmfLcdpReferencePicker.Field();
     private final JBTextField menuCode = new JBTextField(24);
     private final JBTextField menuName = new JBTextField(24);
     private final ComboBox<BmfLcdpPlan.FunctionType> functionType = new ComboBox<>(BmfLcdpPlan.FunctionType.values());
@@ -66,18 +75,22 @@ public final class BmfLcdpDialog extends DialogWrapper {
     private final JBCheckBox printing = new JBCheckBox("打印与输出");
     private final JBCheckBox listDetails = new JBCheckBox("列表页显示子表明细");
     private final JBCheckBox embeddedReports = new JBCheckBox("支持嵌入式分析报表");
-    private final JBCheckBox approvalFlow = new JBCheckBox("审批流详情和指派");
+    private final JBCheckBox billFeature = new JBCheckBox("单据特性");
+    private final JBCheckBox approvalFlow = new JBCheckBox("审批流");
+    private final JBCheckBox spreadsheet = new JBCheckBox("导入导出");
+    private final JBCheckBox archiveFeature = new JBCheckBox("档案特性");
     private final JBCheckBox archiveStatus = new JBCheckBox("支持档案启用和停用");
     private final JBCheckBox codeRule = new JBCheckBox("编码规则（新增保存时生成编码）");
-    private final JBTextField userDefCategory = new JBTextField(24);
+    private final BmfLcdpReferencePicker.Field userDefCategory = new BmfLcdpReferencePicker.Field();
+    private final JBCheckBox userDefFeature = new JBCheckBox("自定义项");
     private final JBCheckBox openApi = new JBCheckBox("OpenAPI 单据查询和维护");
     private final ComboBox<String> archiveReference = new ComboBox<>(new String[]{"不生成", "表型", "树型", "树表型"});
     private static final BmfLcdpPlan.Layout[] ARCHIVE_TYPES = {null, BmfLcdpPlan.Layout.GRID,
             BmfLcdpPlan.Layout.TREE_CARD, BmfLcdpPlan.Layout.TREE_GRID};
     private final JBTextField billType = new JBTextField(24);
-    private final JBTextField refCode = new JBTextField(24);
-    private final JBTextField refName = new JBTextField(24);
-    private final JBTextField refParent = new JBTextField(24);
+    private final ComboBox<String> refCode = new ComboBox<>();
+    private final ComboBox<String> refName = new ComboBox<>();
+    private final ComboBox<String> refParent = new ComboBox<>();
     private final JBCheckBox front = new JBCheckBox("前端源码", true);
     private final JBCheckBox backend = new JBCheckBox("后端源码与 Action 配置", true);
     private final JBCheckBox vo = new JBCheckBox("VO");
@@ -91,6 +104,7 @@ public final class BmfLcdpDialog extends DialogWrapper {
     private final String component;
     private final List<BmfLcdpPublish.History> history;
     private final String snapshot;
+    private int orgTypeRequest;
     private BmfLcdpPlan plan;
 
     private BmfLcdpDialog(Project project, BmfLcdpPlan.Kind kind, String snapshot, Path root) throws Exception {
@@ -106,12 +120,6 @@ public final class BmfLcdpDialog extends DialogWrapper {
         dataSource = new DatabaseTargetPicker(project);
         BmfDdlDialect detected = BmfDdlDialect.from(DatabaseTargetPicker.dialect(dataSource.source()));
         dialect.setSelectedItem(detected == null ? BmfDdlDialect.preferred(project) : detected);
-        dataSource.addActionListener(event -> {
-            BmfDdlDialect selected = BmfDdlDialect.from(DatabaseTargetPicker.dialect(dataSource.source()));
-            if (selected != null) {
-                dialect.setSelectedItem(selected);
-            }
-        });
         var model = BmfCanvasDocument.read(snapshot);
         component = attr(model.root(), "id");
         history = BmfLcdpPublish.history(root, kind, component);
@@ -124,9 +132,20 @@ public final class BmfLcdpDialog extends DialogWrapper {
             javaPackage.setText("nccloud.web." + module.getText().toLowerCase(Locale.ROOT) + "."
                     + code.getText().toLowerCase(Locale.ROOT));
         }
-        refCode.setText("code");
-        refName.setText("name");
-        refParent.setText("pid");
+        List<String> attributes = new ArrayList<>();
+        attributes.add("");
+        model.items(head).stream().filter(field -> !attr(field, "fieldName").isBlank())
+                .filter(field -> !BmfCanvasCodeGeneration.isLogical(field)).map(field -> attr(field, "name"))
+                .filter(attribute -> !attribute.isBlank()).distinct().forEach(attributes::add);
+        for (String attribute : attributes) {
+            refCode.addItem(attribute);
+            refName.addItem(attribute);
+            refParent.addItem(attribute);
+        }
+        refCode.setSelectedItem(attributes.contains("code") ? "code" : "");
+        refName.setSelectedItem(attributes.contains("name") ? "name" : "");
+        refParent.setSelectedItem(attributes.contains("pid") ? "pid" : "");
+        moduleCode.setEditable(false);
         BmfLcdpPlan.Layout[] layouts;
         switch (kind) {
             case DESKTOP:
@@ -158,7 +177,49 @@ public final class BmfLcdpDialog extends DialogWrapper {
         }
         setTitle(kind.toString());
         setOKButtonText("预览…");
+        bindReferences();
+        billType.setEnabled(kind != BmfLcdpPlan.Kind.DESKTOP);
+        billFeature.addItemListener(event -> {
+            boolean selected = billFeature.isSelected();
+            billType.setEnabled(kind != BmfLcdpPlan.Kind.DESKTOP || selected);
+            if (!selected) {
+                approvalFlow.setSelected(false);
+                codeRule.setSelected(false);
+                openApi.setSelected(false);
+            }
+        });
+        for (JBCheckBox option : List.of(approvalFlow, codeRule, openApi)) {
+            option.addItemListener(event -> {
+                if (option.isSelected()) {
+                    billFeature.setSelected(true);
+                }
+            });
+        }
+        archiveReference.setEnabled(false);
+        archiveStatus.setEnabled(false);
+        archiveFeature.addItemListener(event -> {
+            archiveReference.setEnabled(archiveFeature.isSelected());
+            archiveStatus.setEnabled(archiveFeature.isSelected());
+        });
+        userDefCategory.setReferenceEnabled(false);
+        userDefFeature.addItemListener(event -> userDefCategory.setReferenceEnabled(userDefFeature.isSelected()));
         init();
+        if (kind == BmfLcdpPlan.Kind.DESKTOP) {
+            javax.swing.SwingUtilities.invokeLater(() -> {
+                if (!isDisposed()) {
+                    refreshOrganizationTypes();
+                }
+            });
+        }
+        dataSource.addActionListener(event -> {
+            BmfDdlDialect selected = BmfDdlDialect.from(DatabaseTargetPicker.dialect(dataSource.source()));
+            if (selected != null) {
+                dialect.setSelectedItem(selected);
+            }
+            if (kind == BmfLcdpPlan.Kind.DESKTOP) {
+                refreshOrganizationTypes();
+            }
+        });
     }
 
     @Override
@@ -173,22 +234,23 @@ public final class BmfLcdpDialog extends DialogWrapper {
             source.addComponent(existing);
         }
         tabs.addTab("元数据配置", source.getPanel());
-        FormBuilder base = FormBuilder.createFormBuilder()
-                .addLabeledComponent("模块名", module)
-                .addLabeledComponent("编码", code)
-                .addLabeledComponent("名称", name)
-                .addLabeledComponent("Java 包名", javaPackage);
-        if (kind != BmfLcdpPlan.Kind.REFERENCE) {
-            base.addLabeledComponent("单据类型编码（选填）", billType);
-        }
+        FormBuilder base = FormBuilder.createFormBuilder();
         if (kind == BmfLcdpPlan.Kind.DESKTOP) {
-            base.addLabeledComponent("应用注册模块编码", moduleCode)
-                    .addLabeledComponent("应用分类主键", appCategory)
-                    .addLabeledComponent("组织类型编码", orgType)
+            base.addLabeledComponent("应用分类", appCategory)
+                    .addLabeledComponent("应用注册模块", moduleCode)
+                    .addLabeledComponent("应用编码", code)
+                    .addLabeledComponent("应用名称", name)
+                    .addLabeledComponent("组织类型", orgType)
                     .addLabeledComponent("功能点类型", functionType)
-                    .addLabeledComponent("上级菜单项编码（可选）", menuParent)
+                    .addLabeledComponent("上级菜单项", menuParent)
                     .addLabeledComponent("菜单项编码", menuCode)
                     .addLabeledComponent("菜单项名称", menuName);
+        } else {
+            base.addLabeledComponent("模块名", module).addLabeledComponent("编码", code)
+                    .addLabeledComponent("名称", name).addLabeledComponent("Java 包名", javaPackage);
+            if (kind == BmfLcdpPlan.Kind.MOBILE) {
+                base.addLabeledComponent("单据类型编码（选填）", billType);
+            }
         }
         tabs.addTab("基础配置", base.getPanel());
         FormBuilder page = FormBuilder.createFormBuilder().addLabeledComponent("类型", layout);
@@ -198,21 +260,30 @@ public final class BmfLcdpDialog extends DialogWrapper {
                     .addLabeledComponent("上级属性（树型）", refParent);
         }
         if (kind == BmfLcdpPlan.Kind.DESKTOP) {
-            page.addComponent(attachments).addComponent(printing);
+            JPanel features = new JPanel(new java.awt.GridLayout(0, 3, 8, 4));
+            for (JBCheckBox option : List.of(attachments, printing, spreadsheet, billFeature, archiveFeature,
+                    codeRule, approvalFlow, openApi, userDefFeature)) {
+                features.add(option);
+            }
+            page.addLabeledComponent("插件选择", features);
         }
         tabs.addTab("页面配置", page.getPanel());
         if (kind == BmfLcdpPlan.Kind.DESKTOP) {
             tabs.addTab("参数配置", FormBuilder.createFormBuilder()
-                    .addComponent(listDetails).addComponent(embeddedReports).addComponent(approvalFlow)
+                    .addLabeledComponent("单据类型编码", billType)
+                    .addComponent(listDetails).addComponent(embeddedReports)
                     .addLabeledComponent("档案参照", archiveReference).addComponent(archiveStatus)
-                    .addComponent(codeRule).addLabeledComponent("自定义项分类主键（选填）", userDefCategory)
-                    .addComponent(openApi).getPanel());
+                    .addLabeledComponent("用户定义属性组分类", userDefCategory).getPanel());
         }
-        tabs.addTab("输出范围", FormBuilder.createFormBuilder()
+        tabs.addTab("下载范围", FormBuilder.createFormBuilder()
                 .addComponent(front).addComponent(backend).addComponent(vo).addComponent(metadata).addComponent(ddl)
-                .addLabeledComponent("数据源", dataSource)
                 .addLabeledComponent("数据库方言", dialect)
                 .addComponent(execute).addComponent(backup).getPanel());
+        if (kind == BmfLcdpPlan.Kind.DESKTOP) {
+            tabs.addTab("其他配置项", FormBuilder.createFormBuilder()
+                    .addLabeledComponent("模块目录", module)
+                    .addLabeledComponent("Java 包名", javaPackage).getPanel());
+        }
 
         JBList<BmfLcdpPublish.History> records = new JBList<>(history);
         records.setSelectionMode(javax.swing.ListSelectionModel.SINGLE_SELECTION);
@@ -232,21 +303,25 @@ public final class BmfLcdpDialog extends DialogWrapper {
         list.add(load, BorderLayout.SOUTH);
         tabs.addTab("本地发布记录", list);
         tabs.addTab("官方发布记录", officialHistoryPanel());
-        tabs.setPreferredSize(new Dimension(650, 330));
-        return tabs;
+        tabs.setPreferredSize(new Dimension(720, 405));
+        JPanel content = new JPanel(new BorderLayout(0, 8));
+        content.add(FormBuilder.createFormBuilder().addLabeledComponent("项目数据源", dataSource).getPanel(),
+                BorderLayout.NORTH);
+        content.add(tabs, BorderLayout.CENTER);
+        return content;
     }
 
     private void loadPublishedApplication(JButton action, JTabbedPane tabs) {
         NCDataSourceVO selected = dataSource.source();
         if (selected == null) {
-            Messages.showErrorDialog(project, "请先在输出范围选择项目数据源", "读取已发布应用");
+            Messages.showErrorDialog(project, "请先选择项目数据源", "读取已发布应用");
             return;
         }
-        String input = Messages.showInputDialog(project, "输入当前 BMF 下已发布的应用编码", "从已发布应用新增", null);
-        if (input == null || input.isBlank()) {
+        var selectedApp = chooseReference(BmfLcdpReferences.Kind.PUBLISHED_APP, "从已发布应用新增");
+        if (selectedApp == null) {
             return;
         }
-        String sourceCode = input.trim();
+        String sourceCode = selectedApp.value;
         action.setEnabled(false);
         new Task.Backgroundable(project, "读取已发布应用", false) {
             private BmfLcdpPublish.PublishedApplication application;
@@ -267,7 +342,7 @@ public final class BmfLcdpDialog extends DialogWrapper {
                 name.setText(application.name + "（副本）");
                 moduleCode.setText(application.moduleCode);
                 appCategory.setText(application.category);
-                orgType.setText(application.orgType);
+                selectOrganizationType(application.orgType);
                 functionType.setSelectedItem(application.functionType);
                 menuParent.setText(application.menuParent);
                 menuCode.setText("");
@@ -291,6 +366,108 @@ public final class BmfLcdpDialog extends DialogWrapper {
                 action.setEnabled(true);
             }
         }.queue();
+    }
+
+    private void bindReferences() {
+        appCategory.bind(() -> applyReference(BmfLcdpReferences.Kind.APP_CATEGORY, "选择应用分类", appCategory,
+                choice -> moduleCode.setText(choice.scope)), () -> moduleCode.setText(""));
+        menuParent.bind(() -> applyReference(BmfLcdpReferences.Kind.PARENT_MENU, "选择上级菜单项", menuParent,
+                choice -> { }), () -> { });
+        userDefCategory.bind(() -> applyReference(BmfLcdpReferences.Kind.USER_DEF_CATEGORY, "选择用户定义属性组分类",
+                userDefCategory, choice -> { }), () -> { });
+    }
+
+    private void applyReference(BmfLcdpReferences.Kind type, String title, BmfLcdpReferencePicker.Field field,
+                                Consumer<BmfLcdpReferences.Choice> selected) {
+        var choice = chooseReference(type, title);
+        if (choice != null) {
+            field.setValue(choice.value, choice.label());
+            selected.accept(choice);
+        }
+    }
+
+    private BmfLcdpReferences.Choice chooseReference(BmfLcdpReferences.Kind type, String title) {
+        NCDataSourceVO source = dataSource.source();
+        if (source == null) {
+            Messages.showErrorDialog(project, "请先选择项目数据源", title);
+            return null;
+        }
+        var picker = new BmfLcdpReferencePicker(project, source, type, component, title);
+        return picker.showAndGet() ? picker.selection() : null;
+    }
+
+    private void refreshOrganizationTypes() {
+        NCDataSourceVO source = dataSource.source();
+        int revision = ++orgTypeRequest;
+        updateOrganizationTypes(List.of());
+        orgType.setToolTipText(null);
+        if (source == null) {
+            return;
+        }
+        new Task.Backgroundable(project, "读取代码定制组织类型", false) {
+            private List<BmfLcdpReferences.Choice> types;
+
+            @Override
+            public void run(@NotNull ProgressIndicator indicator) {
+                try (var connection = BmfLcdpPublish.connect(source)) {
+                    types = BmfLcdpReferences.load(connection, BmfLcdpReferences.Kind.ORG_TYPE, component);
+                } catch (java.sql.SQLException error) {
+                    throw new IllegalStateException(error.getMessage(), error);
+                }
+            }
+
+            @Override
+            public void onSuccess() {
+                if (!isDisposed() && revision == orgTypeRequest) {
+                    updateOrganizationTypes(types);
+                }
+            }
+
+            @Override
+            public void onThrowable(@NotNull Throwable error) {
+                if (!isDisposed() && revision == orgTypeRequest) {
+                    orgType.setToolTipText("读取组织类型失败 · " + error.getMessage());
+                }
+            }
+        }.queue();
+    }
+
+    private void updateOrganizationTypes(List<BmfLcdpReferences.Choice> types) {
+        String current = organizationType();
+        Map<String, BmfLcdpReferences.Choice> byId = new LinkedHashMap<>();
+        byId.put("", orgChoice("", "请选择组织类型"));
+        byId.put("GLOBLE00000000000000", orgChoice("GLOBLE00000000000000", "全局"));
+        byId.put("GROUPORGTYPE00000000", orgChoice("GROUPORGTYPE00000000", "集团"));
+        byId.put("BUSINESSUNIT00000000", orgChoice("BUSINESSUNIT00000000", "业务单元"));
+        types.forEach(type -> byId.put(type.value, type));
+        orgType.setModel(new javax.swing.DefaultComboBoxModel<>(byId.values().toArray(BmfLcdpReferences.Choice[]::new)));
+        selectOrganizationType(current);
+    }
+
+    private static BmfLcdpReferences.Choice orgChoice(String id, String label) {
+        return new BmfLcdpReferences.Choice(id, id, id, label, "", "", "");
+    }
+
+    private void selectOrganizationType(String id) {
+        String value = id == null ? "" : id.trim();
+        for (int index = 0; index < orgType.getItemCount(); index++) {
+            if (orgType.getItemAt(index).value.equals(value)) {
+                orgType.setSelectedIndex(index);
+                return;
+            }
+        }
+        var old = orgChoice(value, value);
+        orgType.addItem(old);
+        orgType.setSelectedItem(old);
+    }
+
+    private String organizationType() {
+        var selected = (BmfLcdpReferences.Choice) orgType.getSelectedItem();
+        return selected == null ? "" : selected.value;
+    }
+
+    private static String fieldName(ComboBox<String> field) {
+        return java.util.Objects.toString(field.getSelectedItem(), "");
     }
 
     private JComponent officialHistoryPanel() {
@@ -400,12 +577,12 @@ public final class BmfLcdpDialog extends DialogWrapper {
         code.setText(settings.code());
         name.setText(settings.name());
         javaPackage.setText(settings.javaPackage());
-        refCode.setText(settings.codeField());
-        refName.setText(settings.nameField());
-        refParent.setText(settings.parentField());
+        refCode.setSelectedItem(settings.codeField());
+        refName.setSelectedItem(settings.nameField());
+        refParent.setSelectedItem(settings.parentField());
         moduleCode.setText(settings.moduleCode());
         appCategory.setText(settings.appCategory());
-        orgType.setText(settings.orgType());
+        selectOrganizationType(settings.orgType());
         menuParent.setText(settings.menuParent());
         functionType.setSelectedItem(settings.pc.functionType);
         menuCode.setText(settings.pc.menuCode);
@@ -414,11 +591,15 @@ public final class BmfLcdpDialog extends DialogWrapper {
         printing.setSelected(settings.pc.printing);
         listDetails.setSelected(settings.pc.listDetails);
         embeddedReports.setSelected(settings.pc.embeddedReports);
+        billFeature.setSelected(!settings.billType().isBlank());
         approvalFlow.setSelected(settings.pc.approvalFlow);
+        spreadsheet.setSelected(settings.pc.spreadsheet);
+        archiveFeature.setSelected(settings.pc.archiveReference != null || settings.pc.archiveStatus);
         archiveReference.setSelectedIndex(java.util.Arrays.asList(ARCHIVE_TYPES).indexOf(settings.pc.archiveReference));
         archiveStatus.setSelected(settings.pc.archiveStatus);
         codeRule.setSelected(settings.pc.codeRule);
         userDefCategory.setText(settings.pc.userDefCategory);
+        userDefFeature.setSelected(!settings.pc.userDefCategory.isBlank());
         openApi.setSelected(settings.pc.openApi);
         billType.setText(settings.billType());
         front.setSelected(settings.front());
@@ -431,24 +612,47 @@ public final class BmfLcdpDialog extends DialogWrapper {
     @Override
     protected void doOKAction() {
         try {
+            String selectedBill = kind != BmfLcdpPlan.Kind.DESKTOP || billFeature.isSelected() ? billType.getText().trim() : "";
+            if (kind == BmfLcdpPlan.Kind.DESKTOP && billFeature.isSelected() && selectedBill.isEmpty()) {
+                parameterError("请填写单据类型编码", billType);
+                return;
+            }
+            if (userDefFeature.isSelected() && userDefCategory.getText().isBlank()) {
+                parameterError("请选择用户定义属性组分类", userDefCategory);
+                return;
+            }
+            if (archiveFeature.isSelected() && archiveReference.getSelectedIndex() == 0 && !archiveStatus.isSelected()) {
+                parameterError("请选择档案参照类型或启用档案停启用", archiveReference);
+                return;
+            }
             var settings = new BmfLcdpPlan.Settings(kind, (BmfLcdpPlan.Layout) layout.getSelectedItem(),
                     module.getText().trim(), code.getText().trim(), name.getText().trim(), javaPackage.getText().trim(),
-                    refCode.getText().trim(), refName.getText().trim(), refParent.getText().trim(), front.isSelected(),
+                    fieldName(refCode), fieldName(refName), fieldName(refParent), front.isSelected(),
                     backend.isSelected(), vo.isSelected(), metadata.isSelected(), ddl.isSelected(),
-                    moduleCode.getText().trim(), appCategory.getText().trim(), orgType.getText().trim(),
-                    menuParent.getText().trim(), billType.getText().trim(),
+                    moduleCode.getText().trim(), appCategory.getText().trim(), organizationType(),
+                    menuParent.getText().trim(), selectedBill,
                     new BmfLcdpPlan.PcOptions((BmfLcdpPlan.FunctionType) functionType.getSelectedItem(),
                             menuCode.getText().trim(), menuName.getText().trim(),
                             attachments.isSelected(), printing.isSelected(), listDetails.isSelected(),
-                            embeddedReports.isSelected(), approvalFlow.isSelected(), ARCHIVE_TYPES[archiveReference.getSelectedIndex()],
-                            archiveStatus.isSelected(), codeRule.isSelected(), userDefCategory.getText().trim(),
-                            openApi.isSelected()));
+                            embeddedReports.isSelected(), approvalFlow.isSelected(),
+                            archiveFeature.isSelected() ? ARCHIVE_TYPES[archiveReference.getSelectedIndex()] : null,
+                            archiveFeature.isSelected() && archiveStatus.isSelected(), codeRule.isSelected(),
+                            userDefFeature.isSelected() ? userDefCategory.getText().trim() : "",
+                            openApi.isSelected(), spreadsheet.isSelected()));
             plan = BmfLcdpPlan.prepare(snapshot, settings, (BmfDdlDialect) dialect.getSelectedItem(),
                     BmfLcdpRuntime.usesLegacyActions(ProjectNCConfigUtil.getNCHomePath(project)));
             super.doOKAction();
         } catch (Exception error) {
             setErrorText(error.getMessage());
         }
+    }
+
+    private void parameterError(String message, JComponent field) {
+        var tabs = (JTabbedPane) javax.swing.SwingUtilities.getAncestorOfClass(JTabbedPane.class, field);
+        if (tabs != null && tabs.indexOfTab("参数配置") >= 0) {
+            tabs.setSelectedIndex(tabs.indexOfTab("参数配置"));
+        }
+        setErrorText(message, field);
     }
 
     public static boolean supports(Project project) {

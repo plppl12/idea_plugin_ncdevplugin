@@ -2,6 +2,9 @@ import React from 'react';
 import ReactDOM from 'react-dom';
 import { ajax, base, createPage, toast } from 'nc-lightapp-front';
 import { headAfterEvent, bodyAfterEvent, listAfterEvent, invalidateAfterEdit } from './afterEdit';
+/*[# th:if="${spreadsheet}"]*/
+import { readWorkbook, downloadWorkbook } from './spreadsheet';
+/*[/]*/
 /*[# th:if="${approvalFlow}"]*/
 import ApprovalTrans from 'uap/common/components/approvalTrans';
 import ApproveDetail from 'uap/common/components/ApproveDetail';
@@ -370,6 +373,57 @@ class Bill extends React.Component {
     }
 /*[/]*/
 
+/*[# th:if="${spreadsheet}"]*/
+    importWorkbook = event => {
+        const file = event.target.files[0];
+        event.target.value = '';
+        if (file) {
+            readWorkbook(file, content => this.exchangeWorkbook('import', content),
+                content => toast({ color: 'warning', content }));
+        }
+    };
+
+    exchangeWorkbook = (operation, content) => {
+        if (this.state.spreadsheetBusy) {
+            return;
+        }
+        const { table, editTable } = this.props;
+        const { pk, card } = this.state;
+        const rows = operation === 'export' && !card ? (editableGrid ? editTable : table).getCheckedRows(listArea) || [] : [];
+        const pks = card && pk ? [pk] : rows.map(row => this.cell(row, keyField)).filter(Boolean);
+        if (operation === 'export' && !pks.length) {
+            toast({ color: 'warning', content: '请选择已保存的记录' });
+            return;
+        }
+        this.setState({ spreadsheetBusy: true });
+        ajax({
+            url: url + 'BillSpreadsheetAction.do',
+            data: { operation, content, pks },
+            success: ({ data }) => {
+                this.setState({ spreadsheetBusy: false });
+                if (operation === 'import') {
+                    const errors = Object.entries(data.errors || {});
+                    const message = '成功 ' + data.success + ' 条，失败 ' + errors.length + ' 条';
+                    toast({ color: errors.length ? 'warning' : 'success', content: errors.length
+                        ? message + '。' + errors.map(([key, cause]) => '单据序号 ' + key + '：' + cause).join('；') : message });
+                    if (!this.state.card) {
+                        this.loadList();
+                    }
+                    if (tree) {
+                        this.loadTree();
+                    }
+                } else {
+                    downloadWorkbook(data, pagecode + (operation === 'template' ? '_导入模板' : '_导出'));
+                }
+            },
+            error: error => {
+                this.setState({ spreadsheetBusy: false });
+                toast({ color: 'danger', content: error.message || 'Excel 操作失败' });
+            }
+        });
+    };
+/*[/]*/
+
     renderToolbar() {
         const { card, editing, pk, ts } = this.state;
         const can = code => /*[# th:if="${registerButtons}"]*/this.state.allowedButtons.has(code)/*[/]*/
@@ -387,6 +441,14 @@ class Bill extends React.Component {
             /*[# th:if="${archiveStatus}"]*/
             {!editing && can('Enable') && <NCButton onClick={() => this.changeArchiveStatus(true)}>启用</NCButton>}
             {!editing && can('Disable') && <NCButton onClick={() => this.changeArchiveStatus(false)}>停用</NCButton>}
+            /*[/]*/
+            /*[# th:if="${spreadsheet}"]*/
+            {!editing && can('Import') && <React.Fragment>
+                <NCButton disabled={this.state.spreadsheetBusy} onClick={() => this.spreadsheetInput.click()}>Excel 导入</NCButton>
+                <NCButton disabled={this.state.spreadsheetBusy} onClick={() => this.exchangeWorkbook('template')}>下载模板</NCButton>
+            </React.Fragment>}
+            {!editing && can('Export') && <NCButton disabled={this.state.spreadsheetBusy}
+                onClick={() => this.exchangeWorkbook('export')}>Excel 导出</NCButton>}
             /*[/]*/
             /*[# th:if="${bill}"]*/
             {!editing && can('Add') && <NCButton onClick={this.add}>新增</NCButton>}
@@ -414,7 +476,7 @@ class Bill extends React.Component {
         const { props } = this;
         if (editableGrid) {
             return props.editTable.createEditTable(listArea, {
-                /*[# th:if="${archiveStatus or printing}"]*/showCheck: true,/*[/]*/
+                /*[# th:if="${archiveStatus or printing or spreadsheet}"]*/showCheck: true,/*[/]*/
                 onAfterEvent: listAfterEvent
             });
         }
@@ -431,7 +493,7 @@ class Bill extends React.Component {
 /*[/]*/
 /*[# th:unless="${listDetails}"]*/
             return props.table.createSimpleTable(listArea, {
-                /*[# th:if="${archiveStatus or printing}"]*/showCheck: true,/*[/]*/
+                /*[# th:if="${archiveStatus or printing or spreadsheet}"]*/showCheck: true,/*[/]*/
                 onRowDoubleClick: (record) => this.loadCard(this.cell(record, keyField))
             });
 /*[/]*/
@@ -454,6 +516,10 @@ class Bill extends React.Component {
 /*[/]*/
         return <section style={{ padding: 12 }}>
             {this.renderToolbar()}
+            /*[# th:if="${spreadsheet}"]*/
+            <input type="file" accept=".xlsx" hidden ref={element => { this.spreadsheetInput = element; }}
+                onChange={this.importWorkbook} />
+            /*[/]*/
             {tree ? <div style={{ display: 'grid', gridTemplateColumns: 'minmax(180px, 24%) 1fr', gap: 12 }}>
                 <aside>{this.props.syncTree.createSyncTree({ treeId, onSelectEve: this.selectNode })}</aside>
                 <main>{/*[# th:if="${embeddedReports}"]*/this.renderWithReport(content)/*[/]*/

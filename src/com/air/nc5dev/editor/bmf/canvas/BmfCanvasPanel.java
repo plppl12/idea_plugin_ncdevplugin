@@ -17,6 +17,7 @@ import com.air.nc5dev.editor.bmf.reference.BmfReferenceNavigation;
 import com.air.nc5dev.editor.bmf.validation.BmfMetadataLint;
 import com.air.nc5dev.editor.bmf.validation.BmfMetadataLintDialog;
 import com.air.nc5dev.editor.common.CanvasSideRail;
+import com.air.nc5dev.editor.common.SwingDefaults;
 import com.air.nc5dev.ui.DialogForm;
 import com.air.nc5dev.ui.ImportTableFieldsDialog;
 import com.air.nc5dev.ui.TemporaryDatabaseDialog;
@@ -56,7 +57,9 @@ import org.jetbrains.annotations.NotNull;
 
 import javax.swing.*;
 import javax.swing.event.DocumentEvent;
-import javax.swing.plaf.basic.*;
+import javax.swing.plaf.basic.BasicListUI;
+import javax.swing.plaf.basic.BasicPopupMenuSeparatorUI;
+import javax.swing.plaf.basic.BasicTabbedPaneUI;
 import javax.swing.table.AbstractTableModel;
 import javax.swing.table.TableCellEditor;
 import javax.swing.table.TableRowSorter;
@@ -77,6 +80,11 @@ import static com.air.nc5dev.editor.bmf.canvas.BmfCanvasDocument.*;
  * The canvas edits its own document model and keeps the graph, inspector, and table in sync.
  */
 final class BmfCanvasPanel extends JPanel {
+    // 主题缺少 Swing UI 委托时先补齐，否则画板内字段初始化器里的 JComboBox/JBList 会在构造期抛 Error。
+    static {
+        SwingDefaults.install();
+    }
+
     private static final String[] FIELD_KEYS = BmfFieldEditing.KEYS;
     private static final String[] FIELD_HEADERS = BmfFieldEditing.LABELS;
     private static final String[] ENUM_KEYS = {"enumValue", "enumDisplay", "description", "hidden"};
@@ -659,13 +667,7 @@ final class BmfCanvasPanel extends JPanel {
     // JPopupMenu 分隔线在构造时会抛 “no ComponentUI class for ...”。只在缺失时补，
     // 不覆盖平台已安装的 Darcula UI。
     static void ensureSwingUiKeys() {
-        registerUiIfMissing("ListUI", BasicListUI.class);
-        registerUiIfMissing("ScrollBarUI", BasicScrollBarUI.class);
-        registerUiIfMissing("SeparatorUI", BasicSeparatorUI.class);
-        registerUiIfMissing("PopupMenuSeparatorUI", BasicPopupMenuSeparatorUI.class);
-        registerUiIfMissing("ComboBoxUI", BasicComboBoxUI.class);
-        registerUiIfMissing("TabbedPaneUI", BasicTabbedPaneUI.class);
-        registerUiIfMissing("ProgressBarUI", javax.swing.plaf.basic.BasicProgressBarUI.class);
+        SwingDefaults.install();
     }
 
     private static void registerUiIfMissing(String key, Class<?> uiClass) {
@@ -703,7 +705,7 @@ final class BmfCanvasPanel extends JPanel {
         palette.add(button("添加引用…", this::addGraphReference));
         palette.add(button("生成 Java…", "生成实体的VO类等", () -> generateArtifacts(true)));
         palette.add(button("建表 SQL…", "生成实体的建表sql或直接执行", () -> generateArtifacts(false)));
-        palette.add(button("发布 重量端(NC6系列) 节点…", this::publishSwingNode));
+        palette.add(button("代码定制:重量端(NC6系列)节点…", "这个和NC6的Uapstiudio官方开发工具的发布节点功能一样", this::publishSwingNode));
         if (BmfLcdpDialog.supports(project)) {
             for (BmfLcdpPlan.Kind kind : BmfLcdpPlan.Kind.values()) {
                 palette.add(button(kind + "…", kind.getDesc(), () -> {

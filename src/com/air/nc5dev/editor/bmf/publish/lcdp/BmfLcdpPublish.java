@@ -107,7 +107,8 @@ final class BmfLcdpPublish {
                                 properties.containsKey("archiveReference")
                                         ? BmfLcdpPlan.Layout.valueOf(properties.getProperty("archiveReference")) : null,
                                 flag(properties, "archiveStatus"), flag(properties, "codeRule"),
-                                properties.getProperty("userDefCategory", ""), flag(properties, "openApi")));
+                                properties.getProperty("userDefCategory", ""), flag(properties, "openApi"),
+                                flag(properties, "spreadsheet")));
                 result.add(new History(path, settings, BmfDdlDialect.valueOf(properties.getProperty("dialect",
                         "ORACLE")),
                         properties.getProperty("state")));
@@ -394,8 +395,7 @@ final class BmfLcdpPublish {
                     "appcode", literal(plan, settings.code()), "appid", literal(plan, id),
                     "menuitemcode", literal(plan, menuCode), "menuitemname", literal(plan, menuName),
                     "parentcode", parent,
-                    "pk_menu", "(SELECT pk_menu FROM sm_appmenuitem WHERE menuitemcode = " + parent
-                            + " AND COALESCE(dr, 0) = 0)")));
+                    "pk_menu", "(" + BmfLcdpTemplates.render("parent-menu-location.sql", Map.of("code", parent)).strip() + ")")));
         }
         return result;
     }
@@ -740,8 +740,8 @@ final class BmfLcdpPublish {
             }
         }
         if (!settings.menuParent().isBlank()) {
-            try (var statement = connection.prepareStatement(
-                    "SELECT pk_menu FROM sm_appmenuitem WHERE menuitemcode = ? AND COALESCE(dr, 0) = 0")) {
+            try (var statement = connection.prepareStatement(BmfLcdpTemplates.render("parent-menu-location.sql",
+                    Map.of("code", "?")))) {
                 statement.setString(1, settings.menuParent());
                 try (var rows = statement.executeQuery()) {
                     if (!rows.next() || rows.getString(1) == null || rows.next()) {
@@ -886,6 +886,7 @@ final class BmfLcdpPublish {
         properties.setProperty("codeRule", Boolean.toString(settings.pc.codeRule));
         properties.setProperty("userDefCategory", settings.pc.userDefCategory);
         properties.setProperty("openApi", Boolean.toString(settings.pc.openApi));
+        properties.setProperty("spreadsheet", Boolean.toString(settings.pc.spreadsheet));
         properties.setProperty("state", state);
         Path temporary = Files.createTempFile(directory, "lcdp-", ".tmp");
         try {

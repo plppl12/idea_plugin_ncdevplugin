@@ -3,6 +3,7 @@ package com.air.nc5dev.editor.bmf.publish.metadata;
 import com.air.nc5dev.editor.bmf.ddl.BmfDdlDialect;
 
 import com.air.nc5dev.util.idea.LogUtil;
+import com.air.nc5dev.editor.common.SwingDefaults;
 import com.air.nc5dev.editor.database.DatabaseConnections;
 import com.air.nc5dev.editor.database.DatabaseTargetPicker;
 import com.air.nc5dev.vo.NCDataSourceVO;
@@ -44,6 +45,11 @@ import java.util.stream.Collectors;
  * Present one exact write plan. Copy and cancel never execute it.
  */
 public final class BmfDatabaseOperationDialog extends DialogWrapper {
+    // 主题缺少 Swing UI 委托时先补齐，避免字段初始化器里的下拉框构造期抛 Error。
+    static {
+        SwingDefaults.install();
+    }
+
     private static final String MDP_PATH = "nc.bmf.official.mdp.eclipse";
     private final NCDataSourceVO source;
     private final BmfOfficialOperations.Prepared prepared;
