@@ -2,8 +2,11 @@ package com.air.nc5dev.editor.bmf.publish.swing;
 
 import com.air.nc5dev.editor.bmf.canvas.BmfCanvasDocument;
 import com.air.nc5dev.editor.bmf.ddl.BmfDdlDialect;
+import com.air.nc5dev.editor.common.PickerField;
+import com.air.nc5dev.editor.common.PickerItem;
+import com.air.nc5dev.editor.common.SearchTablePickerDialog;
+import com.air.nc5dev.editor.common.SearchTreePickerDialog;
 import com.air.nc5dev.editor.common.SwingDefaults;
-
 import com.air.nc5dev.editor.database.DatabaseConnections;
 import com.air.nc5dev.editor.database.DatabaseTargetPicker;
 import com.air.nc5dev.vo.NCDataSourceVO;
@@ -17,6 +20,8 @@ import com.intellij.openapi.progress.Task;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.ui.ComboBox;
 import com.intellij.openapi.ui.DialogWrapper;
+import com.intellij.openapi.ui.Messages;
+import com.intellij.openapi.ui.TextFieldWithBrowseButton;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.openapi.vfs.VirtualFileManager;
 import com.intellij.ui.components.JBCheckBox;
@@ -26,28 +31,18 @@ import com.intellij.ui.components.JBTextField;
 import com.intellij.util.ui.FormBuilder;
 import org.jetbrains.annotations.NotNull;
 
-import javax.swing.AbstractAction;
-import javax.swing.Action;
-import javax.swing.JButton;
-import javax.swing.JComponent;
-import javax.swing.JPanel;
-import javax.swing.JTabbedPane;
-import java.awt.BorderLayout;
-import java.awt.Dimension;
+import javax.swing.*;
+import java.awt.*;
 import java.awt.datatransfer.StringSelection;
 import java.awt.event.ActionEvent;
+import java.awt.event.ActionListener;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.sql.SQLException;
-import java.util.ArrayList;
 import java.util.List;
-import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
-import java.util.Locale;
-import java.util.Map;
-import java.util.UUID;
+import java.util.*;
 import java.util.function.Supplier;
 
 import static com.air.nc5dev.editor.bmf.canvas.BmfCanvasDocument.attr;
@@ -62,25 +57,29 @@ public final class BmfSwingPublishDialog extends DialogWrapper {
 
     private final Project project;
     private final ComboBox<BmfSwingNodePlan.Kind> kind = new ComboBox<>(BmfSwingNodePlan.Kind.values());
-    private final JBTextField code = new JBTextField(24);
+    // 纯文本字段保持 JBTextField；参照字段改为 PickerField，控件统一在构造函数体内 new（JRebel 约束）。
     private final JBTextField name = new JBTextField(24);
-    private final JBTextField module = new JBTextField(24);
-    private final JBTextField moduleCode = new JBTextField(24);
-    private final JBTextField parentFunction = new JBTextField(24);
-    private final JBTextField organization = new JBTextField(24);
-    private final JBTextField menuCode = new JBTextField(24);
-    private final JBTextField menuParent = new JBTextField(24);
     private final JBTextField basePackage = new JBTextField(24);
     private final JBTextField output = new JBTextField(24);
+    private final PickerField code;
+    private final PickerField module;
+    private final PickerField moduleCode;
+    private final PickerField parentFunction;
+    private final PickerField organization;
+    private final PickerField menuCode;
+    private final PickerField menuParent;
+    private final PickerField appRegister;
     private final JBCheckBox register = new JBCheckBox("发布时执行注册 SQL", true);
     private final JBCheckBox replace = new JBCheckBox("重发时替换同主键注册记录及同路径文件");
     private final JBCheckBox backup = new JBCheckBox("执行 SQL 前备份受影响表");
     private final DatabaseTargetPicker dataSource;
     private final ComboBox<BmfDdlDialect> dialects = new ComboBox<>(BmfDdlDialect.values());
-    private final Map<String, JBTextField> textFields = Map.of(
-            "code", code, "name", name, "module", module, "moduleCode", moduleCode,
-            "parentFunction", parentFunction, "organization", organization, "menuCode", menuCode,
-            "menuParent", menuParent, "basePackage", basePackage, "output", output);
+    private final Map<String, JBTextField> textFields;
+    private final Map<String, PickerField> pickerFields = new LinkedHashMap<>();
+    /** 参照字段的显示名缓存；PickerField 只暴露 key，回填与偏好需要独立记录 label。 */
+    private final Map<String, String> pickerLabels = new LinkedHashMap<>();
+    private final Map<String, String> defaultPickerKey = new LinkedHashMap<>();
+    private final Map<String, String> defaultPickerLabel = new LinkedHashMap<>();
     private final Map<String, JBTextField> extraFields = new LinkedHashMap<>();
     private final Map<String, JBCheckBox> features = new LinkedHashMap<>();
     private final Map<String, String> defaultText = new LinkedHashMap<>();
@@ -97,21 +96,55 @@ public final class BmfSwingPublishDialog extends DialogWrapper {
         var main = model.mainEntity();
         component = BmfCanvasDocument.label(model.root());
         entity = BmfCanvasDocument.label(main);
+
+        // 新增的参照 PickerField 一律在构造函数体内创建，避免 UI 初始化器在 JRebel 重载时抛错。
+        code = new PickerField(project, "功能编码", List.of(), PickerField.Mode.TABLE);
+        module = new PickerField(project, "模块", List.of(), PickerField.Mode.TABLE);
+        moduleCode = new PickerField(project, "模块编码", List.of(), PickerField.Mode.TABLE);
+        parentFunction = new PickerField(project, "上级功能", List.of(), PickerField.Mode.TABLE);
+        organization = new PickerField(project, "组织类型", List.of(), PickerField.Mode.TABLE);
+        menuCode = new PickerField(project, "菜单编码", List.of(), PickerField.Mode.TREE);
+        menuParent = new PickerField(project, "上级菜单", List.of(), PickerField.Mode.TREE);
+        appRegister = new PickerField(project, "应用注册树", List.of(), PickerField.Mode.TREE);
+        pickerFields.put("code", code);
+        pickerFields.put("module", module);
+        pickerFields.put("moduleCode", moduleCode);
+        pickerFields.put("parentFunction", parentFunction);
+        pickerFields.put("organization", organization);
+        pickerFields.put("menuCode", menuCode);
+        pickerFields.put("menuParent", menuParent);
+        pickerFields.put("appRegister", appRegister);
+        textFields = Map.of("name", name, "basePackage", basePackage, "output", output);
+
         name.setText(entity);
-        module.setText(attr(model.root(), "ownModule"));
+        String ownModule = attr(model.root(), "ownModule");
+        setPicker("module", ownModule, ownModule);
         String namespace = attr(model.root(), "namespace");
-        if (!namespace.isBlank()) basePackage.setText("nc." + namespace + "." + attr(main, "name").toLowerCase(Locale.ROOT));
+        if (!namespace.isBlank())
+            basePackage.setText("nc." + namespace + "." + attr(main, "name").toLowerCase(Locale.ROOT));
         output.setText(project.getBasePath() == null ? file.getParent().getPath() : project.getBasePath());
-        boolean masterDetail = model.relations().stream().anyMatch(link -> "AggregationRelation".equalsIgnoreCase(link.getName())
-                && attr(main, "id").equals(attr(link, "source")));
+        boolean masterDetail =
+                model.relations().stream().anyMatch(link -> "AggregationRelation".equalsIgnoreCase(link.getName())
+                        && attr(main, "id").equals(attr(link, "source")));
         defaultKind = masterDetail ? BmfSwingNodePlan.Kind.MASTER_DETAIL : BmfSwingNodePlan.Kind.SINGLE_BILL;
         dataSource = new DatabaseTargetPicker(project);
         defaultDataSource = dataSource.source();
+        // 文件夹按钮改为按需加载：后台执行 SQL，EDT 打开常驻搜索框的 Table/Tree 参照。
+        bindLookup(code, BmfSwingLookupSources.functionCode());
+        bindLookup(module, BmfSwingLookupSources.module());
+        bindLookup(moduleCode, BmfSwingLookupSources.moduleCode());
+        bindLookup(parentFunction, BmfSwingLookupSources.parentFunction());
+        bindLookup(organization, BmfSwingLookupSources.organization());
+        bindLookup(menuCode, BmfSwingLookupSources.menuCode());
+        bindLookup(menuParent, BmfSwingLookupSources.menuParent());
+        bindLookup(appRegister, BmfSwingLookupSources.appRegister());
         for (String key : List.of("menuName", "billType", "billName", "billDate", "businessComponent", "billTemplate",
                 "queryCode", "queryName", "printCode", "printName", "clientPackage", "servicePackage",
-                "implementationPackage", "interface", "implementation", "queryMethod", "saveMethod", "deleteMethod", "workflowMethod",
+                "implementationPackage", "interface", "implementation", "queryMethod", "saveMethod", "deleteMethod",
+                "workflowMethod",
                 "parentField", "treeLabel",
-                "language", "functionResource", "menuResource", "functionTranslation", "menuTranslation", "billNumberRule")) {
+                "language", "functionResource", "menuResource", "functionTranslation", "menuTranslation",
+                "billNumberRule")) {
             extraFields.put(key, new JBTextField(24));
         }
         extraFields.get("parentField").setText("pid");
@@ -134,11 +167,15 @@ public final class BmfSwingPublishDialog extends DialogWrapper {
         addFeature("billRegistration", "注册单据类型", false);
         extraFields.forEach((key, field) -> defaultText.put(key, field.getText()));
         textFields.forEach((key, field) -> defaultText.put(key, field.getText()));
+        pickerFields.forEach((key, field) -> {
+            defaultPickerKey.put(key, field.getKey());
+            defaultPickerLabel.put(key, pickerLabels.getOrDefault(key, field.getKey()));
+        });
         restorePreferences();
         register.addActionListener(event -> backup.setEnabled(register.isSelected()));
         dataSource.addActionListener(event -> alignDialect());
         setTitle(TITLE);
-        setOKButtonText("预览…");
+        setOKButtonText("执行发布");
         setCancelButtonText("取消");
         init();
     }
@@ -151,10 +188,17 @@ public final class BmfSwingPublishDialog extends DialogWrapper {
 
     private void restorePreferences() {
         PropertiesComponent settings = PropertiesComponent.getInstance(project);
-        textFields.forEach((key, field) -> field.setText(settings.getValue(preferencePrefix + key, defaultText.get(key))));
-        extraFields.forEach((key, field) -> field.setText(settings.getValue(preferencePrefix + key, defaultText.get(key))));
+        textFields.forEach((key, field) -> field.setText(settings.getValue(preferencePrefix + key,
+                defaultText.get(key))));
+        extraFields.forEach((key, field) -> field.setText(settings.getValue(preferencePrefix + key,
+                defaultText.get(key))));
+        // 参照字段用 setValue 回填 key + label，保证界面显示名称、回写仍是编码/主键。
+        pickerFields.forEach((key, field) -> setPicker(key,
+                settings.getValue(preferencePrefix + key, defaultPickerKey.get(key)),
+                settings.getValue(preferencePrefix + key + ".label", defaultPickerLabel.get(key))));
         features.forEach((key, box) -> box.setSelected(
-                settings.getBoolean(preferencePrefix + key, Boolean.TRUE.equals(box.getClientProperty("defaultSelected")))));
+                settings.getBoolean(preferencePrefix + key, Boolean.TRUE.equals(box.getClientProperty(
+                        "defaultSelected")))));
         String savedKind = settings.getValue(preferencePrefix + "kind", defaultKind.name());
         kind.setSelectedItem(defaultKind);
         for (BmfSwingNodePlan.Kind candidate : BmfSwingNodePlan.Kind.values()) {
@@ -194,8 +238,17 @@ public final class BmfSwingPublishDialog extends DialogWrapper {
 
     private void savePreferences() {
         PropertiesComponent settings = PropertiesComponent.getInstance(project);
-        textFields.forEach((key, field) -> settings.setValue(preferencePrefix + key, field.getText(), defaultText.get(key)));
-        extraFields.forEach((key, field) -> settings.setValue(preferencePrefix + key, field.getText(), defaultText.get(key)));
+        textFields.forEach((key, field) -> settings.setValue(preferencePrefix + key, field.getText(),
+                defaultText.get(key)));
+        extraFields.forEach((key, field) -> settings.setValue(preferencePrefix + key, field.getText(),
+                defaultText.get(key)));
+        pickerFields.forEach((key, field) -> {
+            String savedKey = field.getKey();
+            settings.setValue(preferencePrefix + key, savedKey, defaultPickerKey.get(key));
+            // 清空按钮绕过 setPicker，key 为空时同步清掉显示名，避免下次回填旧文本。
+            settings.setValue(preferencePrefix + key + ".label", savedKey.isEmpty() ? "" : pickerLabels.get(key),
+                    defaultPickerLabel.get(key));
+        });
         features.forEach((key, box) -> settings.setValue(preferencePrefix + key, box.isSelected(),
                 Boolean.TRUE.equals(box.getClientProperty("defaultSelected"))));
         BmfSwingNodePlan.Kind selected = (BmfSwingNodePlan.Kind) kind.getSelectedItem();
@@ -217,7 +270,10 @@ public final class BmfSwingPublishDialog extends DialogWrapper {
             public void actionPerformed(ActionEvent event) {
                 textFields.forEach((key, field) -> field.setText(defaultText.get(key)));
                 extraFields.forEach((key, field) -> field.setText(defaultText.get(key)));
-                features.values().forEach(box -> box.setSelected(Boolean.TRUE.equals(box.getClientProperty("defaultSelected"))));
+                pickerFields.forEach((key, field) -> setPicker(key, defaultPickerKey.get(key),
+                        defaultPickerLabel.get(key)));
+                features.values().forEach(box -> box.setSelected(Boolean.TRUE.equals(box.getClientProperty(
+                        "defaultSelected"))));
                 kind.setSelectedItem(defaultKind);
                 dataSource.setSelectedItem(defaultDataSource);
                 alignDialect();
@@ -251,10 +307,11 @@ public final class BmfSwingPublishDialog extends DialogWrapper {
                 .addLabeledComponent("功能名称", name)
                 .addLabeledComponent("模块名", module)
                 .addLabeledComponent("模块编码", moduleCode)
-                .addLabeledComponent("上级功能", databaseLookup(parentFunction, "上级功能", "parent-functions"))
-                .addLabeledComponent("组织类型", databaseLookup(organization, "组织类型", "organization-types"))
+                .addLabeledComponent("上级功能", parentFunction)
+                .addLabeledComponent("组织类型", organization)
                 .addLabeledComponent("菜单编码（可选）", menuCode)
-                .addLabeledComponent("上级菜单", databaseLookup(menuParent, "上级菜单", "menu-groups"))
+                .addLabeledComponent("上级菜单", menuParent)
+                .addLabeledComponent("应用注册（树形辅助）", appRegister)
                 .addLabeledComponent("Java 基础包名", basePackage)
                 .addLabeledComponent("输出目录", directory)
                 .addComponent(register)
@@ -294,76 +351,95 @@ public final class BmfSwingPublishDialog extends DialogWrapper {
         return new JBScrollPane(builder.getPanel());
     }
 
-    private JComponent databaseLookup(JBTextField field, String title, String template) {
-        JPanel panel = new JPanel(new BorderLayout(6, 0));
-        JButton browse = new JButton("查找…");
-        panel.add(field, BorderLayout.CENTER);
-        panel.add(browse, BorderLayout.EAST);
-        browse.addActionListener(event -> {
-            NCDataSourceVO source = dataSource.source();
-            if (source == null) {
-                setErrorText("请选择查询所用的数据源", dataSource);
+    /**
+     * PickerField 以静态 items 构造，这里把其文件夹按钮改绑到按需加载逻辑：
+     * 点击后才执行 SQL，避免在对话框构造期访问数据库。
+     */
+    private void bindLookup(PickerField field, BmfSwingLookupSources.Source source) {
+        for (Component component : field.getComponents()) {
+            if (component instanceof TextFieldWithBrowseButton) {
+                JButton browseButton = ((TextFieldWithBrowseButton) component).getButton();
+                for (ActionListener listener : browseButton.getActionListeners()) {
+                    browseButton.removeActionListener(listener);
+                }
+                browseButton.addActionListener(event -> openLookup(field, source));
                 return;
             }
-            String input = com.intellij.openapi.ui.Messages.showInputDialog(project, "输入编码或名称筛选",
-                    "选择" + title, null);
-            if (input == null) {
-                return;
+        }
+    }
+
+    /** 后台读取参照数据，回到 EDT 打开顶部带常驻搜索框的 Table/Tree 弹框。 */
+    private void openLookup(PickerField field, BmfSwingLookupSources.Source source) {
+        NCDataSourceVO lookupSource = dataSource.source();
+        if (lookupSource == null) {
+            setErrorText("请选择查询所用的数据源", dataSource);
+            return;
+        }
+        setErrorText(null);
+        new Task.Backgroundable(project, "读取" + source.title(), true) {
+            private final List<PickerItem> items = new ArrayList<>();
+
+            @Override
+            public void run(@NotNull ProgressIndicator indicator) {
+                try (var connection = DatabaseConnections.connect(lookupSource)) {
+                    items.addAll(BmfSwingLookupSources.load(connection, source, "", indicator));
+                } catch (SQLException | ClassNotFoundException error) {
+                    throw new IllegalStateException("读取" + source.title() + "失败", error);
+                }
             }
-            setErrorText(null);
-            new Task.Backgroundable(project, "读取" + title, true) {
-                private final List<String> keys = new ArrayList<>();
-                private final List<String> choices = new ArrayList<>();
 
-                @Override
-                public void run(@NotNull ProgressIndicator indicator) {
-                    String sql = com.air.nc5dev.util.template.CodeTemplates.render("bmf/swing/sql/" + template + ".sql");
-                    String filter = "%" + input.trim().toUpperCase(Locale.ROOT) + "%";
-                    try (var connection = DatabaseConnections.connect(source);
-                         var statement = connection.prepareStatement(sql)) {
-                        statement.setQueryTimeout(20);
-                        statement.setMaxRows(200);
-                        statement.setString(1, filter);
-                        statement.setString(2, filter);
-                        try (var rows = statement.executeQuery()) {
-                            while (rows.next()) {
-                                indicator.checkCanceled();
-                                String key = rows.getString(1);
-                                if (key != null && !key.isBlank()) {
-                                    keys.add(key.trim());
-                                    choices.add(rows.getString(2) + "  " + rows.getString(3) + "  [" + key.trim() + "]");
-                                }
-                            }
-                        }
-                    } catch (SQLException | ClassNotFoundException error) {
-                        throw new IllegalStateException("读取" + title + "失败", error);
+            @Override
+            public void onSuccess() {
+                if (!isShowing()) {
+                    return;
+                }
+                // 标题常驻提示 200 条上限，避免结果静默截断。
+                String title = "选择" + source.title() + "（最多 200 条 · 未找到请缩短关键词重试）";
+                PickerItem picked = null;
+                if (source.shape() == BmfSwingLookupSources.Shape.TREE) {
+                    SearchTreePickerDialog dialog = new SearchTreePickerDialog(project, title, items, false);
+                    if (dialog.showAndGet() && !dialog.selection().isEmpty()) {
+                        picked = dialog.selection().get(0);
+                    }
+                } else {
+                    SearchTablePickerDialog dialog = new SearchTablePickerDialog(project, title, items, false);
+                    if (dialog.showAndGet() && !dialog.selection().isEmpty()) {
+                        picked = dialog.selection().get(0);
                     }
                 }
-
-                @Override
-                public void onSuccess() {
-                    if (!isShowing()) {
+                if (picked == null) {
+                    return;
+                }
+                if (field == appRegister) {
+                    // 应用注册树是辅助入口：选中应用后回填模块编码与模块名。
+                    setPicker("moduleCode", picked.label(), picked.detail());
+                    setPicker("module", picked.label(), picked.detail());
+                    return;
+                }
+                for (Map.Entry<String, PickerField> entry : pickerFields.entrySet()) {
+                    if (entry.getValue() == field) {
+                        setPicker(entry.getKey(), picked.key(), picked.label());
                         return;
                     }
-                    if (choices.isEmpty()) {
-                        setErrorText("没有符合条件的" + title, field);
-                        return;
-                    }
-                    String[] menu = choices.toArray(new String[0]);
-                    int selected = com.intellij.openapi.ui.Messages.showChooseDialog(project, "选择一条记录",
-                            "选择" + title, null, menu, menu[0]);
-                    if (selected >= 0) {
-                        field.setText(keys.get(selected));
-                    }
                 }
+            }
 
-                @Override
-                public void onThrowable(@NotNull Throwable error) {
-                    report(project, "读取" + title + "失败", error, source);
-                }
-            }.queue();
-        });
-        return panel;
+            @Override
+            public void onThrowable(@NotNull Throwable error) {
+                report(project, "读取" + source.title() + "失败", error, lookupSource);
+            }
+        }.queue();
+    }
+
+    /** 统一写入参照字段的 key 与显示名，并同步显示名缓存。 */
+    private void setPicker(String key, String value, String label) {
+        PickerField field = pickerFields.get(key);
+        if (field == null) {
+            return;
+        }
+        String shown = label == null || label.trim().isEmpty() ? value : label;
+        field.setValue(value, shown);
+        pickerLabels.put(key, shown == null ? "" : shown);
     }
 
     private void importPlanning() {
@@ -381,8 +457,15 @@ public final class BmfSwingPublishDialog extends DialogWrapper {
                     "Excel 功能规划", null, labels, labels[0]);
             if (selected >= 0) {
                 rows.get(selected).forEach((key, value) -> {
+                    if (value.isBlank()) {
+                        return;
+                    }
+                    if (pickerFields.containsKey(key)) {
+                        setPicker(key, value, value);
+                        return;
+                    }
                     JBTextField field = textFields.getOrDefault(key, extraFields.get(key));
-                    if (field != null && !value.isBlank()) {
+                    if (field != null) {
                         field.setText(value);
                     }
                 });
@@ -396,6 +479,11 @@ public final class BmfSwingPublishDialog extends DialogWrapper {
     @Override
     protected void doOKAction() {
         try {
+            int re = Messages.showYesNoDialog("您是否确定立即执行发布和生成?", "询问", Messages.getQuestionIcon());
+            if (re != Messages.OK) {
+                return;
+            }
+
             request();
             if (output.getText().isBlank()) throw new IllegalArgumentException("请选择输出目录");
             Path.of(output.getText().trim());
@@ -416,10 +504,14 @@ public final class BmfSwingPublishDialog extends DialogWrapper {
     }
 
     private BmfSwingNodePlan.Request request() {
-        return new BmfSwingNodePlan.Request((BmfSwingNodePlan.Kind) kind.getSelectedItem(), code.getText().trim(),
-                name.getText().trim(), module.getText().trim(), moduleCode.getText().trim(),
-                parentFunction.getText().trim(), organization.getText().trim(), menuCode.getText().trim(),
-                menuParent.getText().trim(), basePackage.getText().trim(), publishOptions());
+        return new BmfSwingNodePlan.Request((BmfSwingNodePlan.Kind) kind.getSelectedItem(), key(code),
+                name.getText().trim(), key(module), key(moduleCode), key(parentFunction), key(organization),
+                key(menuCode), key(menuParent), basePackage.getText().trim(), publishOptions());
+    }
+
+    /** 参照字段回写稳定键（编码或主键），而非界面显示名。 */
+    private static String key(PickerField field) {
+        return field.getKey().trim();
     }
 
     public static void open(Project project, VirtualFile file, String snapshot, Supplier<String> current) {
@@ -433,12 +525,14 @@ public final class BmfSwingPublishDialog extends DialogWrapper {
             Path output = Path.of(form.output.getText().trim()).toAbsolutePath().normalize();
             NCDataSourceVO selected = (NCDataSourceVO) form.dataSource.getSelectedItem();
             BmfDdlDialect dialect = (BmfDdlDialect) form.dialects.getSelectedItem();
-            prepare(project, file, snapshot, current, request, output, dialect, form.register.isSelected() ? selected : null,
+            prepare(project, file, snapshot, current, request, output, dialect, form.register.isSelected() ?
+                            selected : null,
                     form.register.isSelected() && form.backup.isSelected(), form.replace.isSelected());
         } catch (VirtualMachineError | ThreadDeath fatal) {
             throw fatal;
         } catch (Throwable error) {
-            report(project, "打开失败", error instanceof Exception ? (Exception) error : new IllegalStateException(error), null);
+            report(project, "打开失败", error instanceof Exception ? (Exception) error : new IllegalStateException(error)
+                    , null);
         }
     }
 
@@ -521,9 +615,12 @@ public final class BmfSwingPublishDialog extends DialogWrapper {
                 JTabbedPane tabs = new JTabbedPane();
                 tabs.addTab("文件", scroll("节点 · " + plan.request.kind + "（查询及编辑预览）\n目标 · " + target
                         + (backup ? "\n执行 SQL 前备份受影响表" : "")
-                        + (replace ? "\n重发时替换同主键注册记录和同路径文件" : "") + "\n目录 · " + output + "\n\n" + String.join("\n", plan.files.keySet())));
-                tabs.addTab("注册 SQL", scroll(plan.files.get(BmfSwingNodePlan.scriptPath(plan.request, "register.sql"))));
-                tabs.addTab("删除 SQL（仅生成）", scroll(plan.files.get(BmfSwingNodePlan.scriptPath(plan.request, "delete.sql"))));
+                        + (replace ? "\n重发时替换同主键注册记录和同路径文件" : "") + "\n目录 · " + output + "\n\n" + String.join("\n",
+                        plan.files.keySet())));
+                tabs.addTab("注册 SQL",
+                        scroll(plan.files.get(BmfSwingNodePlan.scriptPath(plan.request, "register.sql"))));
+                tabs.addTab("删除 SQL（仅生成）", scroll(plan.files.get(BmfSwingNodePlan.scriptPath(plan.request, "delete" +
+                        ".sql"))));
                 tabs.setPreferredSize(new Dimension(840, 530));
                 return tabs;
             }

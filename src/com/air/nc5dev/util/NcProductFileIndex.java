@@ -1,6 +1,7 @@
 package com.air.nc5dev.util;
 
 import com.air.nc5dev.ui.actionurlsearch.ActionResultListTable;
+import com.air.nc5dev.util.idea.LogUtil;
 import com.intellij.openapi.module.Module;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.roots.ProjectFileIndex;
@@ -30,6 +31,8 @@ public final class NcProductFileIndex {
     private static final String[] SRC_MARKS = {"src.public", "src.private", "src.client"};
     /*** 常见源码根/资源目录最后一段，用于兜底计算相对路径和路径映射 ***/
     private static final String[] ROOT_LAST = {"client", "public", "private", "config", "templates", "META-INF"};
+    /*** 本次查找是否整体失败；供缓存写入方区分「非标品」与「识别失败」。 ***/
+    private static final ThreadLocal<Boolean> LAST_FIND_FAILED = ThreadLocal.withInitial(() -> Boolean.FALSE);
 
     /**
      * 找出项目文件在 NCHOME 里的标品副本（File 版，委托给 VirtualFile 版）。
@@ -63,6 +66,7 @@ public final class NcProductFileIndex {
         if (project == null || projectFile == null) {
             return empty;
         }
+        LAST_FIND_FAILED.set(Boolean.FALSE);
         try {
             LinkedHashSet<VirtualFile> result = new LinkedHashSet<>();
             String name = projectFile.getName() == null ? "" : projectFile.getName().toLowerCase();
@@ -70,14 +74,19 @@ public final class NcProductFileIndex {
             boolean javaWithFqn = name.endsWith(".java") && fqn != null;
 
             if (javaWithFqn) {
-                // .java：沿用旧的 findClass 全限定类名搜索，再剔除项目目录下的文件
-                Collection<VirtualFile> fs = ActionResultListTable.findClass(project, fqn, true, false, false);
-                if (fs != null) {
-                    for (VirtualFile f : fs) {
-                        if (f != null && !isUnderProject(project, f)) {
-                            result.add(f);
+                // .java：沿用旧的 findClass 全限定类名搜索，再剔除项目目录下的文件。
+                // 这一步失败不能阻断下面的路径映射兜底，只在异常时记日志。
+                try {
+                    Collection<VirtualFile> fs = ActionResultListTable.findClass(project, fqn, true, false, false);
+                    if (fs != null) {
+                        for (VirtualFile f : fs) {
+                            if (f != null && !isUnderProject(project, f)) {
+                                result.add(f);
+                            }
                         }
                     }
+                } catch (Throwable e) {
+                    LogUtil.error("标品类名搜索失败: " + fqn, e);
                 }
             }
 
@@ -90,8 +99,21 @@ public final class NcProductFileIndex {
                 }
             }
             return new ArrayList<>(result);
-        } catch (Throwable ignore) {
+        } catch (Throwable e) {
+            LAST_FIND_FAILED.set(Boolean.TRUE);
+            LogUtil.error("标品副本查找失败: " + projectFile.getPath(), e);
             return empty;
+        }
+    }
+
+    /**
+     * 读取并清除当前线程最近一次查找的失败标记。调用方用它区分空结果与识别失败。
+     */
+    public static boolean consumeLastFindFailure() {
+        try {
+            return Boolean.TRUE.equals(LAST_FIND_FAILED.get());
+        } finally {
+            LAST_FIND_FAILED.remove();
         }
     }
 

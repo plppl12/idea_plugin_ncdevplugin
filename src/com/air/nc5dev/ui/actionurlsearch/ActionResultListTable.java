@@ -529,7 +529,7 @@ public class ActionResultListTable extends AutoFitJBTable {
 
         //搜索HOME里的class文件
         if (homeSearch) {
-            File hotwebs = new File(ProjectNCConfigUtil.getNCHome(), "hotwebs");
+            File hotwebs = new File(ProjectNCConfigUtil.getNCHome(project), "hotwebs");
             File nccloud = new File(hotwebs, "nccloud");
             File webinf = new File(nccloud, "WEB-INF");
             File classes = new File(webinf, "classes");

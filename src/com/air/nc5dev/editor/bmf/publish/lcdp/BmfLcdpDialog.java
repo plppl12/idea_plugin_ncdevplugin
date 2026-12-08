@@ -4,7 +4,9 @@ import com.air.nc5dev.editor.bmf.canvas.BmfCanvasDocument;
 import com.air.nc5dev.editor.bmf.ddl.BmfDdlDialect;
 import com.air.nc5dev.editor.bmf.generation.BmfCanvasCodeGeneration;
 import com.air.nc5dev.editor.bmf.generation.BmfJavaOutput;
-
+import com.air.nc5dev.editor.common.PickerItem;
+import com.air.nc5dev.editor.common.SearchTablePickerDialog;
+import com.air.nc5dev.editor.common.SearchTreePickerDialog;
 import com.air.nc5dev.editor.common.SwingDefaults;
 import com.air.nc5dev.editor.database.DatabaseTargetPicker;
 import com.air.nc5dev.enums.NcVersionEnum;
@@ -14,6 +16,7 @@ import com.intellij.diff.DiffContentFactory;
 import com.intellij.diff.DiffManager;
 import com.intellij.diff.requests.SimpleDiffRequest;
 import com.intellij.openapi.progress.ProgressIndicator;
+import com.intellij.openapi.progress.ProgressManager;
 import com.intellij.openapi.progress.Task;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.ui.ComboBox;
@@ -21,31 +24,17 @@ import com.intellij.openapi.ui.DialogWrapper;
 import com.intellij.openapi.ui.Messages;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.openapi.vfs.VirtualFileManager;
-import com.intellij.ui.components.JBCheckBox;
-import com.intellij.ui.components.JBLabel;
-import com.intellij.ui.components.JBList;
-import com.intellij.ui.components.JBScrollPane;
-import com.intellij.ui.components.JBTextArea;
-import com.intellij.ui.components.JBTextField;
+import com.intellij.ui.components.*;
 import com.intellij.util.ui.FormBuilder;
 import org.jetbrains.annotations.NotNull;
 
-import javax.swing.JButton;
-import javax.swing.JComponent;
-import javax.swing.JPanel;
-import javax.swing.JSplitPane;
-import javax.swing.JTabbedPane;
-import java.awt.BorderLayout;
-import java.awt.Dimension;
+import javax.swing.*;
+import java.awt.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
-import java.util.Map;
-import java.util.Properties;
+import java.util.*;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -176,7 +165,7 @@ public final class BmfLcdpDialog extends DialogWrapper {
             });
         }
         setTitle(kind.toString());
-        setOKButtonText("预览…");
+        setOKButtonText("执行发布");
         bindReferences();
         billType.setEnabled(kind != BmfLcdpPlan.Kind.DESKTOP);
         billFeature.addItemListener(event -> {
@@ -372,9 +361,13 @@ public final class BmfLcdpDialog extends DialogWrapper {
         appCategory.bind(() -> applyReference(BmfLcdpReferences.Kind.APP_CATEGORY, "选择应用分类", appCategory,
                 choice -> moduleCode.setText(choice.scope)), () -> moduleCode.setText(""));
         menuParent.bind(() -> applyReference(BmfLcdpReferences.Kind.PARENT_MENU, "选择上级菜单项", menuParent,
-                choice -> { }), () -> { });
+                choice -> {
+                }), () -> {
+        });
         userDefCategory.bind(() -> applyReference(BmfLcdpReferences.Kind.USER_DEF_CATEGORY, "选择用户定义属性组分类",
-                userDefCategory, choice -> { }), () -> { });
+                userDefCategory, choice -> {
+                }), () -> {
+        });
     }
 
     private void applyReference(BmfLcdpReferences.Kind type, String title, BmfLcdpReferencePicker.Field field,
@@ -386,14 +379,188 @@ public final class BmfLcdpDialog extends DialogWrapper {
         }
     }
 
+    /**
+     * 参照统一入口：树形分类/菜单与平表分类改用通用可搜索弹框，已发布应用仍走原参照弹框。
+     * 通用弹框只认识 PickerItem，这里通过 itemKey 反查回 Choice，保证写回字段的仍是原有编码。
+     */
     private BmfLcdpReferences.Choice chooseReference(BmfLcdpReferences.Kind type, String title) {
         NCDataSourceVO source = dataSource.source();
         if (source == null) {
             Messages.showErrorDialog(project, "请先选择项目数据源", title);
             return null;
         }
-        var picker = new BmfLcdpReferencePicker(project, source, type, component, title);
-        return picker.showAndGet() ? picker.selection() : null;
+        // 「从已发布应用新增」保持原有弹框与行为，一个字都不动。
+        if (type == BmfLcdpReferences.Kind.PUBLISHED_APP) {
+            var picker = new BmfLcdpReferencePicker(project, source, type, component, title);
+            return picker.showAndGet() ? picker.selection() : null;
+        }
+        List<BmfLcdpReferences.Choice> choices = loadChoices(source, type, title);
+        if (choices == null) {
+            return null;
+        }
+        Map<String, BmfLcdpReferences.Choice> byItemKey = new LinkedHashMap<>();
+        boolean tree = type == BmfLcdpReferences.Kind.APP_CATEGORY
+                || type == BmfLcdpReferences.Kind.PARENT_MENU;
+        List<PickerItem> items = tree ? treeItems(choices, byItemKey) : flatItems(choices, byItemKey);
+        if (items.isEmpty()) {
+            Messages.showInfoMessage(project, "没有可选的参照记录", title);
+            return null;
+        }
+        PickerItem picked = tree ? showTreePicker(title, items) : showTablePicker(title, items);
+        if (picked == null) {
+            return null;
+        }
+        BmfLcdpReferences.Choice selected = byItemKey.get(picked.key());
+        if (selected == null) {
+            // path 还原出的占位祖先节点只用于展开层级，不能作为最终写入值。
+            Messages.showInfoMessage(project, "请选择具体的末级节点，上级分组不能作为参照值", title);
+            return null;
+        }
+        return selected;
+    }
+
+    /** 在模态进度中读取参照数据，避免 EDT 长时间阻塞且保留原来的错误提示习惯。 */
+    private List<BmfLcdpReferences.Choice> loadChoices(NCDataSourceVO source, BmfLcdpReferences.Kind type,
+                                                       String title) {
+        List<BmfLcdpReferences.Choice> loaded = new ArrayList<>();
+        String[] failure = new String[1];
+        Task.Modal task = new Task.Modal(project, title, false) {
+            @Override
+            public void run(@NotNull ProgressIndicator indicator) {
+                try (var connection = BmfLcdpPublish.connect(source)) {
+                    loaded.addAll(BmfLcdpReferences.load(connection, type, component));
+                } catch (java.sql.SQLException | RuntimeException error) {
+                    failure[0] = error.getMessage();
+                }
+            }
+        };
+        ProgressManager.getInstance().run(task);
+        if (failure[0] != null) {
+            Messages.showErrorDialog(project, "读取参照失败 · " + failure[0], title);
+            return null;
+        }
+        return loaded;
+    }
+
+    private PickerItem showTreePicker(String title, List<PickerItem> items) {
+        var dialog = new SearchTreePickerDialog(project, title, items, false);
+        if (!dialog.showAndGet()) {
+            return null;
+        }
+        List<PickerItem> selected = dialog.selection();
+        return selected.isEmpty() ? null : selected.get(0);
+    }
+
+    private PickerItem showTablePicker(String title, List<PickerItem> items) {
+        var dialog = new SearchTablePickerDialog(project, title, items, false);
+        if (!dialog.showAndGet()) {
+            return null;
+        }
+        List<PickerItem> selected = dialog.selection();
+        return selected.isEmpty() ? null : selected.get(0);
+    }
+
+    /** 用户定义属性组分类没有层级，直接构造普通表格项。 */
+    private static List<PickerItem> flatItems(List<BmfLcdpReferences.Choice> choices,
+                                              Map<String, BmfLcdpReferences.Choice> byItemKey) {
+        List<PickerItem> items = new ArrayList<>();
+        Set<String> used = new HashSet<>();
+        for (BmfLcdpReferences.Choice choice : choices) {
+            String key = uniqueKey(choice, used);
+            byItemKey.put(key, choice);
+            String detail = choice.path.isEmpty() ? choice.scope : choice.path;
+            items.add(new PickerItem(key, choice.name.isEmpty() ? choice.code : choice.name, detail));
+        }
+        return items;
+    }
+
+    /**
+     * 依据 BmfLcdpReferences.withPaths 生成的 path（" / " 分隔的根到当前节点名称链）还原父子关系。
+     * 祖先记录存在时直接复用其真实节点；缺失时补占位节点保住层级，占位 key 不会写回字段。
+     */
+    private static List<PickerItem> treeItems(List<BmfLcdpReferences.Choice> choices,
+                                              Map<String, BmfLcdpReferences.Choice> byItemKey) {
+        Set<String> used = new HashSet<>();
+        Map<BmfLcdpReferences.Choice, String> itemKeys = new LinkedHashMap<>();
+        for (BmfLcdpReferences.Choice choice : choices) {
+            String key = uniqueKey(choice, used);
+            itemKeys.put(choice, key);
+            byItemKey.put(key, choice);
+        }
+        Map<String, BmfLcdpReferences.Choice> byPath = new LinkedHashMap<>();
+        for (BmfLcdpReferences.Choice choice : choices) {
+            if (!choice.path.isEmpty()) {
+                byPath.putIfAbsent(choice.path, choice);
+            }
+        }
+        Map<String, String> pathKeys = new HashMap<>();
+        List<PickerItem> items = new ArrayList<>();
+        for (BmfLcdpReferences.Choice choice : choices) {
+            String key = itemKeys.get(choice);
+            String parentPath = parentPath(choice.path);
+            String parentKey = parentPath == null ? null
+                    : ensurePath(parentPath, byPath, itemKeys, pathKeys, items);
+            items.add(new PickerItem(key, choice.name.isEmpty() ? choice.code : choice.name,
+                    choice.path, key.equals(parentKey) ? null : parentKey));
+        }
+        return items;
+    }
+
+    /** 为 path 前缀找到可挂载的节点：优先真实记录，否则递归补占位祖先。 */
+    private static String ensurePath(String path, Map<String, BmfLcdpReferences.Choice> byPath,
+                                     Map<BmfLcdpReferences.Choice, String> itemKeys,
+                                     Map<String, String> pathKeys, List<PickerItem> items) {
+        String known = pathKeys.get(path);
+        if (known != null) {
+            return known;
+        }
+        BmfLcdpReferences.Choice mapped = byPath.get(path);
+        if (mapped != null && itemKeys.containsKey(mapped)) {
+            String key = itemKeys.get(mapped);
+            pathKeys.put(path, key);
+            return key;
+        }
+        String key = "@" + path;
+        int suffix = 2;
+        while (pathKeys.containsValue(key)) {
+            key = "@" + path + "#" + suffix++;
+        }
+        // 先登记再递归，防止异常 path 造成自引用死循环。
+        pathKeys.put(path, key);
+        String parentPath = parentPath(path);
+        String parentKey = parentPath == null ? null
+                : ensurePath(parentPath, byPath, itemKeys, pathKeys, items);
+        items.add(new PickerItem(key, lastSegment(path), path, key.equals(parentKey) ? null : parentKey));
+        return key;
+    }
+
+    /** 业务编码作为 item key，重复编码加序号后缀保证树节点唯一。 */
+    private static String uniqueKey(BmfLcdpReferences.Choice choice, Set<String> used) {
+        String base = choice.code.isEmpty() ? choice.value : choice.code;
+        String key = base;
+        int suffix = 2;
+        while (key.isEmpty() || !used.add(key)) {
+            key = base + "#" + suffix++;
+        }
+        return key;
+    }
+
+    private static final String PATH_SEPARATOR = " / ";
+
+    private static String parentPath(String path) {
+        if (path == null || path.isEmpty()) {
+            return null;
+        }
+        String[] parts = path.split(java.util.regex.Pattern.quote(PATH_SEPARATOR));
+        return parts.length <= 1 ? null : String.join(PATH_SEPARATOR, Arrays.copyOf(parts, parts.length - 1));
+    }
+
+    private static String lastSegment(String path) {
+        if (path == null || path.isEmpty()) {
+            return "";
+        }
+        String[] parts = path.split(java.util.regex.Pattern.quote(PATH_SEPARATOR));
+        return parts[parts.length - 1];
     }
 
     private void refreshOrganizationTypes() {
@@ -612,7 +779,13 @@ public final class BmfLcdpDialog extends DialogWrapper {
     @Override
     protected void doOKAction() {
         try {
-            String selectedBill = kind != BmfLcdpPlan.Kind.DESKTOP || billFeature.isSelected() ? billType.getText().trim() : "";
+            int re = Messages.showYesNoDialog("您是否确定立即执行发布和生成?", "询问", Messages.getQuestionIcon());
+            if (re != Messages.OK) {
+                return;
+            }
+
+            String selectedBill = kind != BmfLcdpPlan.Kind.DESKTOP || billFeature.isSelected() ?
+                    billType.getText().trim() : "";
             if (kind == BmfLcdpPlan.Kind.DESKTOP && billFeature.isSelected() && selectedBill.isEmpty()) {
                 parameterError("请填写单据类型编码", billType);
                 return;
@@ -723,7 +896,8 @@ public final class BmfLcdpDialog extends DialogWrapper {
                 @Override
                 public void run(@NotNull ProgressIndicator indicator) {
                     try {
-                        result = BmfLcdpPublish.publish(root, frontend, plan, source, overwrite, backup, clear, indicator);
+                        result = BmfLcdpPublish.publish(root, frontend, plan, source, overwrite, backup, clear,
+                                indicator);
                     } catch (Exception error) {
                         throw new IllegalStateException(error.getMessage(), error);
                     }
@@ -754,7 +928,8 @@ public final class BmfLcdpDialog extends DialogWrapper {
         private final Map<String, String> files;
         private final String target;
 
-        Preview(Project project, Path root, Path frontend, BmfLcdpPlan plan, boolean execute, NCDataSourceVO source, boolean backup) {
+        Preview(Project project, Path root, Path frontend, BmfLcdpPlan plan, boolean execute, NCDataSourceVO source,
+                boolean backup) {
             super(project);
             this.project = project;
             this.root = root;
@@ -816,7 +991,8 @@ public final class BmfLcdpDialog extends DialogWrapper {
             if (!files.isEmpty()) {
                 paths.setSelectedIndex(0);
             }
-            JSplitPane split = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, new JBScrollPane(paths), new JBScrollPane(content));
+            JSplitPane split = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, new JBScrollPane(paths),
+                    new JBScrollPane(content));
             split.setResizeWeight(0.35);
             JPanel panel = new JPanel(new BorderLayout(6, 6));
             panel.add(FormBuilder.createFormBuilder().addComponent(new JBLabel("目标 · " + target))

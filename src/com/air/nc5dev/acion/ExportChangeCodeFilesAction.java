@@ -252,7 +252,15 @@ public class ExportChangeCodeFilesAction extends AbstractIdeaAction {
             }
 
             // 支持所有文件类型：.java 走类名搜索，其它走路径映射
-            Collection<VirtualFile> orgins = NcProductFileIndex.findHomeCopies(project, sourceFile);
+            boolean recognitionFailed = false;
+            Collection<VirtualFile> orgins = new ArrayList<>();
+            try {
+                orgins = NcProductFileIndex.findHomeCopies(project, sourceFile);
+                recognitionFailed = NcProductFileIndex.consumeLastFindFailure();
+            } catch (Throwable e) {
+                recognitionFailed = true;
+                LogUtil.error("标品识别失败:" + sourceFile.getPath(), e);
+            }
 
             // 类名称：java 用全限定类名，其它文件用相对路径（如 client/com/x/a.js）
             String classFullName = sourceFile.getName().toLowerCase().endsWith(".java")
@@ -279,8 +287,8 @@ public class ExportChangeCodeFilesAction extends AbstractIdeaAction {
                     .setOrgins(orgins)
                     .setIdenticalOrgins(identical);
 
-            // 无论是否命中都写入缓存（orgins 为空 = 已检查过、非标品），供项目树重绘直接命中
-            if (cache != null) {
+            // 正常扫描（含 orgins 为空的非标品）写入缓存；识别异常不写，避免一次异常被永久缓存
+            if (cache != null && !recognitionFailed) {
                 cache.put(path, v);
             }
             // 只有主动扫描（reload0 传入 vs）且确实命中时才加入导出列表，
@@ -289,6 +297,25 @@ public class ExportChangeCodeFilesAction extends AbstractIdeaAction {
                 vs.add(v);
             }
         } catch (Throwable ignore) {
+            LogUtil.error("标品识别失败:" + sourceFile.getPath(), ignore);
+        }
+    }
+
+    /**
+     * 清理指定项目的标品识别缓存，供配置变更后的手动刷新入口调用。
+     */
+    public static void refreshProductMarks(Project project) {
+        if (project == null || project.getBasePath() == null) {
+            return;
+        }
+        String key = project.getBasePath();
+        Map<String, FileInfoDTO> cache = infoMap.get(key);
+        if (cache != null) {
+            cache.clear();
+        }
+        List<FileInfoDTO> entries = infos.get(key);
+        if (entries != null) {
+            entries.clear();
         }
     }
 

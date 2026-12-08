@@ -1,9 +1,11 @@
 package com.air.nc5dev.editor.bpf;
 
+import com.intellij.ide.util.PropertiesComponent;
 import com.air.nc5dev.editor.bpf.model.*;
 import com.air.nc5dev.editor.bpf.util.BpfAttrs;
 import com.air.nc5dev.editor.bpf.util.BpfGeometry;
 import com.air.nc5dev.editor.common.CanvasSideRail;
+import com.air.nc5dev.editor.common.PickerItem;
 import com.air.nc5dev.editor.common.MetadataPublisher;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.ui.ComboBox;
@@ -39,14 +41,27 @@ import java.util.Set;
 final class BpfWorkspace implements BpfContracts.Workspace {
     private static final Set<String> BOOLEANS = Set.of("needlog", "remote", "singleton", "isAuthorization",
             "isBusiActivity", "isBusiOperation", "isAggVOReturn", "isAggVO", "preLoad");
-    private static final Map<String, String[]> OPTIONS = Map.of(
-            "logtype", new String[]{"ADD", "MODIFY", "DELETE", "IGNORE"},
-            "transprop", new String[]{"CMT", "NOT_SUPPORT", "NOT_REMOTE"},
-            "transKind", new String[]{"NEVER", "REQUIRED", "SUPPORTS", "MANDATORY", "REQUIRES_NEW", "NOT_SUPPORTED"},
-            "dataTypeStyle", new String[]{"SINGLE", "ARRAY", "VO", "AGGVO"},
-            "visibility", new String[]{"public", "protected", "default", "private"},
-            "paramTypeForLog", new String[]{"0", "1", "2", "3", "4", "5", "6", "7"},
-            "forBusinessEntity", new String[]{"Y", "N"});
+    /** 选项唯一常量源：BpfInterfaceView 的单元格与画布属性表共用。 */
+    private static final String[] PARAM_TYPE_FOR_LOG_VALUES = {"0", "1", "2", "3", "4", "5", "6", "7"};
+    private static final String[] PARAM_TYPE_FOR_LOG_LABELS = {
+            "主实体VO", "子实体VO", "主实体主键", "子实体主键",
+            "主实体差异VO", "子实体差异VO", "其他含主实体主键的结构", "无关联关系"
+    };
+    private static final Map<String, String[]> OPTIONS = Map.ofEntries(
+            Map.entry("logtype", new String[]{"IGNORE", "ADD", "MODIFY", "DELETE", "OTHER"}),
+            Map.entry("transprop", new String[]{"NONE", "CMT", "BMT"}),
+            Map.entry("transKind", new String[]{"NEVER", "REQUIRED", "SUPPORTS", "MANDATORY", "REQUIRES_NEW", "NOT_SUPPORTED"}),
+            Map.entry("dataTypeStyle", new String[]{"SINGLE", "ARRAY", "LIST", "REF"}),
+            Map.entry("visibility", new String[]{"public", "protected", "default", "private"}),
+            Map.entry("paramTypeForLog", PARAM_TYPE_FOR_LOG_LABELS),
+            Map.entry("forBusinessEntity", new String[]{"Y", "N"}),
+            Map.entry("implType", new String[]{"BusiOperation", "OpInterface"}));
+    /** 一键自适应布局默认比例与持久化键前缀。 */
+    static final float DEFAULT_CONTENT_PROPORTION = 0.72f;
+    static final float DEFAULT_SPLIT_PROPORTION = 0.75f;
+    static final float DEFAULT_MAIN_PROPORTION = 0.65f;
+    static final float DEFAULT_OPERATIONS_PROPORTION = 0.62f;
+    private static final String LAYOUT_KEY_PREFIX = "bpf.layout.";
     private static final Map<String, String> LABELS = Map.ofEntries(
             Map.entry("name", "编码"), Map.entry("displayName", "显示名称"), Map.entry("version", "版本"),
             Map.entry("description", "描述"), Map.entry("fullClassName", "类名"),
@@ -59,6 +74,80 @@ final class BpfWorkspace implements BpfContracts.Workspace {
             Map.entry("defclassname", "返回类型类名"), Map.entry("paramdefclassname", "参数类型类名"),
             Map.entry("paramTypeForLog", "日志参数类型"));
 
+    /** 返回选项副本，避免调用方修改唯一常量源。 */
+    static String[] options(String key) {
+        String[] values = OPTIONS.get(key);
+        return values == null ? null : values.clone();
+    }
+
+    /** 把底层值转换为显示文本：日志参数类型是中文标签，其余选项 trim + 大小写归一展示。 */
+    static String optionDisplay(String key, String raw) {
+        if (raw == null) {
+            return "";
+        }
+        if ("paramTypeForLog".equals(key)) {
+            String value = raw.trim();
+            for (int index = 0; index < PARAM_TYPE_FOR_LOG_VALUES.length; index++) {
+                if (PARAM_TYPE_FOR_LOG_VALUES[index].equals(value)) {
+                    return PARAM_TYPE_FOR_LOG_LABELS[index];
+                }
+            }
+            return value;
+        }
+        String[] values = OPTIONS.get(key);
+        if (values == null) {
+            return raw;
+        }
+        String normalized = raw.trim();
+        for (String option : values) {
+            if (option.equalsIgnoreCase(normalized)) {
+                return option;
+            }
+        }
+        return normalized;
+    }
+
+    /** 把编辑器选中的显示文本转换回写入 XML 的底层值。 */
+    static String optionValue(String key, String display) {
+        if (display == null) {
+            return "";
+        }
+        String value = display.trim();
+        if ("paramTypeForLog".equals(key)) {
+            for (int index = 0; index < PARAM_TYPE_FOR_LOG_LABELS.length; index++) {
+                if (PARAM_TYPE_FOR_LOG_LABELS[index].equals(value)
+                        || PARAM_TYPE_FOR_LOG_VALUES[index].equals(value)) {
+                    return PARAM_TYPE_FOR_LOG_VALUES[index];
+                }
+            }
+        }
+        return value;
+    }
+
+    /** 未知历史值（尾空格、大小写、已下线选项）未被用户主动修改时不回写 XML。 */
+    static boolean sameOptionValue(String key, String raw, String selected) {
+        String previous = optionValue(key, raw == null ? "" : raw);
+        String next = optionValue(key, selected);
+        if ("paramTypeForLog".equals(key)) {
+            return previous.equals(next);
+        }
+        String[] values = OPTIONS.get(key);
+        if (values == null) {
+            return previous.equals(next);
+        }
+        String previousOption = previous;
+        String nextOption = next;
+        for (String option : values) {
+            if (option.equalsIgnoreCase(previous)) {
+                previousOption = option;
+            }
+            if (option.equalsIgnoreCase(next)) {
+                nextOption = option;
+            }
+        }
+        return previousOption.equals(nextOption);
+    }
+
     private final Project project;
     private final BpfDocument model;
     private final BpfSession session;
@@ -67,21 +156,33 @@ final class BpfWorkspace implements BpfContracts.Workspace {
     private final JLabel status = new JLabel();
     private final Diagram diagram = new Diagram();
     private final JButton zoom = new JButton("100% ▾");
-    private final BpfInterfaceView interfaceView = new BpfInterfaceView(this::select, this::editField,
-            owner -> addChild(owner, BpfNodeKind.OPERATION), method -> addChild(method, BpfNodeKind.PARAMETER),
-            this::addImplementation, this::remove, this::move);
+    private final BpfInterfaceView interfaceView;
     private final Properties properties = new Properties();
     private final JBTable table = new JBTable(properties) {
         @Override public TableCellEditor getCellEditor(int row, int column) {
             String key = properties.keys.get(convertRowIndexToModel(row));
-            String[] options = BOOLEANS.contains(key) ? new String[]{"true", "false"} : OPTIONS.get(key);
-            if (column != 1 || options == null) return super.getCellEditor(row, column);
-            ComboBox<String> box = new ComboBox<>(options);
-            String current = selection.attr(key);
-            if (java.util.Arrays.stream(options).noneMatch(current::equals)) box.addItem(current);
+            String[] choices = BOOLEANS.contains(key) ? new String[]{"true", "false"} : options(key);
+            if (column != 1 || choices == null || selection == null) return super.getCellEditor(row, column);
+            ComboBox<String> box = new ComboBox<>(choices);
+            String current = BOOLEANS.contains(key) ? selection.attr(key) : optionDisplay(key, selection.attr(key));
+            if (java.util.Arrays.stream(choices).noneMatch(current::equals)) box.addItem(current);
             return new DefaultCellEditor(box);
         }
     };
+    // 一键自适应布局：四个 splitter 与可折叠面板提升为字段，便于记忆和恢复停靠状态。
+    private JPanel canvasPanel;
+    private JBSplitter contentSplitter;
+    private JBSplitter splitSplitter;
+    private JBSplitter mainSplitter;
+    private JPanel navigationPanel;
+    private JPanel inspectorPanel;
+    private JPanel modelViewPanel;
+    private JPanel toolsPanel;
+    private JPanel navigationRail;
+    private JPanel inspectorRail;
+    private JPanel modelRail;
+    private JPanel paletteRail;
+    private boolean applyingLayout;
     private final PropertyChangeSupport changes = new PropertyChangeSupport(this);
     private final ArrayDeque<String> undo = new ArrayDeque<>();
     private final ArrayDeque<String> redo = new ArrayDeque<>();
@@ -106,6 +207,10 @@ final class BpfWorkspace implements BpfContracts.Workspace {
         baselineModel = model.canonical();
         savedVersion = model.component().version();
         session = BpfSession.get(project, file);
+        interfaceView = new BpfInterfaceView(project, this::select, this::editField,
+                owner -> addChild(owner, BpfNodeKind.OPERATION), method -> addChild(method, BpfNodeKind.PARAMETER),
+                this::addImplementation, this::remove, this::move,
+                this::businessOperationItems, this::applyBusinessOperations);
         JPanel toolbar = new JPanel(new FlowLayout(FlowLayout.LEADING));
         button(toolbar, "新增业务操作", () -> add(BpfNodeKind.BUSIOPERATION));
         button(toolbar, "新增操作接口", () -> add(BpfNodeKind.OPINTERFACE));
@@ -118,6 +223,10 @@ final class BpfWorkspace implements BpfContracts.Workspace {
         button(toolbar, "撤销", () -> restore(undo, redo));
         button(toolbar, "重做", () -> restore(redo, undo));
         button(toolbar, "复制 BPF 文件…", () -> BpfFileActions.duplicate(project, file));
+        JButton restoreLayout = new JButton("恢复默认布局");
+        restoreLayout.setToolTipText("恢复四块面板的默认比例、展开状态与停靠布局");
+        restoreLayout.addActionListener(event -> resetLayout());
+        toolbar.add(restoreLayout);
         zoom.setToolTipText("Ctrl + 滚轮缩放，拖动空白处平移画板");
         zoom.addActionListener(event -> {
             JPopupMenu presets = new JPopupMenu();
@@ -167,70 +276,193 @@ final class BpfWorkspace implements BpfContracts.Workspace {
 
     private JComponent buildCanvasLayout() {
         JPanel canvas = new JPanel(new BorderLayout());
-        JBSplitter content = new JBSplitter(false, 0.72f);
-        JBSplitter split = new JBSplitter(false, 0.75f);
-        JPanel navigation = new JPanel(new BorderLayout());
-        JPanel inspector = new JPanel(new BorderLayout());
-        JBSplitter main = new JBSplitter(true, 0.65f);
-        JPanel modelView = new JPanel(new BorderLayout());
+        canvasPanel = canvas;
+        contentSplitter = new JBSplitter(false, readProportion("content", DEFAULT_CONTENT_PROPORTION, 0.35f, 0.95f));
+        splitSplitter = new JBSplitter(false, readProportion("split", DEFAULT_SPLIT_PROPORTION, 0.45f, 0.95f));
+        navigationPanel = new JPanel(new BorderLayout());
+        inspectorPanel = new JPanel(new BorderLayout());
+        mainSplitter = new JBSplitter(true, readProportion("main", DEFAULT_MAIN_PROPORTION, 0.20f, 0.90f));
+        modelViewPanel = new JPanel(new BorderLayout());
         JPanel palette = buildPalette();
-        JPanel tools = new JPanel(new BorderLayout());
-        JPanel navigationRail = CanvasSideRail.create("‹", "展开模型对象", () -> {
-            canvas.remove(content);
-            split.setFirstComponent(content);
-            split.setSecondComponent(navigation);
-            canvas.add(split, BorderLayout.CENTER);
+        toolsPanel = new JPanel(new BorderLayout());
+        interfaceView.setProportions(readProportion("operations", DEFAULT_OPERATIONS_PROPORTION, 0.20f, 0.90f));
+        navigationRail = CanvasSideRail.create("‹", "展开模型对象", () -> {
+            canvas.remove(contentSplitter);
+            splitSplitter.setFirstComponent(contentSplitter);
+            splitSplitter.setSecondComponent(navigationPanel);
+            canvas.add(splitSplitter, BorderLayout.CENTER);
             canvas.revalidate();
             canvas.repaint();
         });
-        JPanel inspectorRail = CanvasSideRail.create("‹", "展开属性", () -> {
-            content.setSecondComponent(inspector);
+        inspectorRail = CanvasSideRail.create("‹", "展开属性", () -> {
+            contentSplitter.setSecondComponent(inspectorPanel);
             canvas.revalidate();
             canvas.repaint();
         });
-        JPanel modelRail = CanvasSideRail.create("⌃", "展开操作接口模型视图", () ->
-                main.setSecondComponent(modelView));
-        JPanel paletteRail = CanvasSideRail.create("‹", "展开工具箱", () -> tools.setVisible(true));
-        navigation.add(sidebarHeader("模型对象", () -> {
-            split.setSecondComponent(null);
-            split.setFirstComponent(null);
-            canvas.remove(split);
-            canvas.add(content, BorderLayout.CENTER);
+        modelRail = CanvasSideRail.create("⌃", "展开操作接口模型视图", () ->
+                mainSplitter.setSecondComponent(modelViewPanel));
+        paletteRail = CanvasSideRail.create("‹", "展开工具箱", () -> toolsPanel.setVisible(true));
+        navigationPanel.add(sidebarHeader("模型对象", () -> {
+            splitSplitter.setSecondComponent(null);
+            splitSplitter.setFirstComponent(null);
+            canvas.remove(splitSplitter);
+            canvas.add(contentSplitter, BorderLayout.CENTER);
             navigationRail.setVisible(true);
             canvas.revalidate();
             canvas.repaint();
         }), BorderLayout.NORTH);
-        inspector.add(sidebarHeader("属性", () -> {
-            content.setSecondComponent(null);
+        inspectorPanel.add(sidebarHeader("属性", () -> {
+            contentSplitter.setSecondComponent(null);
             inspectorRail.setVisible(true);
             canvas.revalidate();
             canvas.repaint();
         }), BorderLayout.NORTH);
-        navigation.add(new JBScrollPane(outline), BorderLayout.CENTER);
-        inspector.add(new JBScrollPane(table), BorderLayout.CENTER);
-        modelView.add(sidebarHeader("模型视图（操作接口）", () -> {
-            main.setSecondComponent(null);
+        navigationPanel.add(new JBScrollPane(outline), BorderLayout.CENTER);
+        inspectorPanel.add(new JBScrollPane(table), BorderLayout.CENTER);
+        modelViewPanel.add(sidebarHeader("模型视图（操作接口）", () -> {
+            mainSplitter.setSecondComponent(null);
             modelRail.setVisible(true);
         }), BorderLayout.NORTH);
-        modelView.add(interfaceView, BorderLayout.CENTER);
+        modelViewPanel.add(interfaceView, BorderLayout.CENTER);
         JPanel graphPanel = new JPanel(new BorderLayout());
         graphPanel.add(new JBScrollPane(diagram), BorderLayout.CENTER);
-        tools.add(sidebarHeader("Palette", () -> {
-            tools.setVisible(false);
+        toolsPanel.add(sidebarHeader("Palette", () -> {
+            toolsPanel.setVisible(false);
             paletteRail.setVisible(true);
             setTool(null, null);
         }), BorderLayout.NORTH);
-        tools.add(palette, BorderLayout.CENTER);
-        graphPanel.add(tools, BorderLayout.EAST);
-        main.setFirstComponent(graphPanel);
-        main.setSecondComponent(modelView);
-        content.setFirstComponent(main);
-        content.setSecondComponent(inspector);
-        split.setFirstComponent(content);
-        split.setSecondComponent(navigation);
-        canvas.add(split, BorderLayout.CENTER);
+        toolsPanel.add(palette, BorderLayout.CENTER);
+        graphPanel.add(toolsPanel, BorderLayout.EAST);
+        mainSplitter.setFirstComponent(graphPanel);
+        mainSplitter.setSecondComponent(modelViewPanel);
+        contentSplitter.setFirstComponent(mainSplitter);
+        contentSplitter.setSecondComponent(inspectorPanel);
+        splitSplitter.setFirstComponent(contentSplitter);
+        splitSplitter.setSecondComponent(navigationPanel);
+        canvas.add(splitSplitter, BorderLayout.CENTER);
         canvas.add(CanvasSideRail.stack(navigationRail, inspectorRail, modelRail, paletteRail), BorderLayout.EAST);
+        // JBSplitter 只触发 "proportion"；"dividerLocation" 属 JSplitPane，监听错会导致记忆失效。
+        installProportionListener(contentSplitter, "content", 0.35f, 0.95f);
+        installProportionListener(splitSplitter, "split", 0.45f, 0.95f);
+        installProportionListener(mainSplitter, "main", 0.20f, 0.90f);
+        interfaceView.installProportionListener(value -> saveProportion("operations", value));
         return canvas;
+    }
+
+    private void installProportionListener(JBSplitter splitter, String key, float min, float max) {
+        splitter.addPropertyChangeListener("proportion",
+                event -> updateSplitterProportion(splitter, key, min, max));
+        splitter.addComponentListener(new java.awt.event.ComponentAdapter() {
+            @Override
+            public void componentResized(java.awt.event.ComponentEvent event) {
+                updateSplitterProportion(splitter, key, min, max);
+            }
+        });
+    }
+
+    private void updateSplitterProportion(JBSplitter splitter, String key, float min, float max) {
+        if (applyingLayout || disposed) {
+            return;
+        }
+        float current = splitter.getProportion();
+        if (!Float.isFinite(current) || current <= 0f || current > 1f) {
+            return;
+        }
+        float clamped = Math.max(min, Math.min(max, current));
+        saveProportion(key, clamped);
+        if (Math.abs(current - clamped) >= 0.0001f) {
+            applyingLayout = true;
+            try {
+                splitter.setProportion(clamped);
+            } finally {
+                applyingLayout = false;
+            }
+        }
+    }
+
+    private float readProportion(String key, float fallback, float min, float max) {
+        try {
+            String raw = PropertiesComponent.getInstance(project).getValue(
+                    LAYOUT_KEY_PREFIX + key, Float.toString(fallback));
+            float value = Float.parseFloat(raw);
+            if (!Float.isFinite(value)) {
+                return fallback;
+            }
+            return Math.max(min, Math.min(max, value));
+        } catch (RuntimeException error) {
+            return fallback;
+        }
+    }
+
+    private void saveProportion(String key, float value) {
+        if (applyingLayout || disposed || project == null || project.isDisposed()) {
+            return;
+        }
+        try {
+            PropertiesComponent.getInstance(project).setValue(
+                    LAYOUT_KEY_PREFIX + key, Float.toString(value));
+        } catch (Throwable ignored) {
+            // 布局偏好写回失败不影响编辑器交互。
+        }
+    }
+
+    private void clearLayoutPreferences() {
+        try {
+            PropertiesComponent settings = PropertiesComponent.getInstance(project);
+            for (String key : new String[]{"content", "split", "main", "operations"}) {
+                settings.unsetValue(LAYOUT_KEY_PREFIX + key);
+            }
+        } catch (Throwable ignored) {
+            // 恢复默认布局时偏好不可用也不影响当前界面。
+        }
+    }
+
+    /** 一键自适应布局：复位四个比例，清除记忆，并重新停靠所有被收起的面板。 */
+    private void resetLayout() {
+        if (!commitCell()) {
+            return;
+        }
+        applyingLayout = true;
+        try {
+            contentSplitter.setProportion(DEFAULT_CONTENT_PROPORTION);
+            splitSplitter.setProportion(DEFAULT_SPLIT_PROPORTION);
+            mainSplitter.setProportion(DEFAULT_MAIN_PROPORTION);
+            interfaceView.resetLayout();
+        } finally {
+            applyingLayout = false;
+        }
+        clearLayoutPreferences();
+        restoreDefaultDocks();
+        status.setText("已恢复默认布局");
+    }
+
+    private void restoreDefaultDocks() {
+        if (splitSplitter.getFirstComponent() != contentSplitter) {
+            splitSplitter.setFirstComponent(contentSplitter);
+        }
+        if (splitSplitter.getSecondComponent() != navigationPanel) {
+            splitSplitter.setSecondComponent(navigationPanel);
+        }
+        if (canvasPanel.getLayoutComponent(BorderLayout.CENTER) != splitSplitter) {
+            Component detached = canvasPanel.getLayoutComponent(BorderLayout.CENTER);
+            if (detached != null) {
+                canvasPanel.remove(detached);
+            }
+            canvasPanel.add(splitSplitter, BorderLayout.CENTER);
+        }
+        if (contentSplitter.getSecondComponent() != inspectorPanel) {
+            contentSplitter.setSecondComponent(inspectorPanel);
+        }
+        if (mainSplitter.getSecondComponent() != modelViewPanel) {
+            mainSplitter.setSecondComponent(modelViewPanel);
+        }
+        toolsPanel.setVisible(true);
+        navigationRail.setVisible(false);
+        inspectorRail.setVisible(false);
+        modelRail.setVisible(false);
+        paletteRail.setVisible(false);
+        canvasPanel.revalidate();
+        canvasPanel.repaint();
     }
 
     private JPanel buildPalette() {
@@ -429,6 +661,57 @@ final class BpfWorkspace implements BpfContracts.Workspace {
         String previousModel = model.canonical();
         BpfNode reference = model.link((BpfBusiOperation) selection, methods.get(choice));
         if (!previousModel.equals(model.canonical())) edited(before, reference);
+    }
+
+    /** 方法表业务操作树形多选的候选：当前草稿中的业务操作节点。 */
+    private List<PickerItem> businessOperationItems() {
+        List<PickerItem> items = new ArrayList<>();
+        for (BpfBusiOperation operation : model.busiOperations()) {
+            items.add(new PickerItem(operation.id(), operation.label(),
+                    "业务操作 · " + operation.attr("name")));
+        }
+        return items;
+    }
+
+    /** 按树形弹框勾选结果增删 refoperation；未变化时不产生撤销记录或脏标记。 */
+    private void applyBusinessOperations(BpfNode node, List<PickerItem> picked, boolean add) {
+        if (!(node instanceof BpfOperation) || !commitCell()) {
+            return;
+        }
+        BpfOperation method = (BpfOperation) node;
+        Set<String> keys = new HashSet<>();
+        for (PickerItem item : picked) {
+            if (item != null && !item.key().isBlank()) {
+                keys.add(item.key());
+            }
+        }
+        String before = currentXml();
+        boolean changed = false;
+        for (BpfBusiOperation operation : model.busiOperations()) {
+            if (!keys.contains(operation.id())) {
+                continue;
+            }
+            if (add) {
+                boolean linked = model.refOperations(operation).stream()
+                        .anyMatch(ref -> method.id().equals(ref.id()));
+                if (!linked) {
+                    model.link(operation, method);
+                    changed = true;
+                }
+            } else {
+                for (BpfRefOperation ref : new ArrayList<>(model.refOperations(operation))) {
+                    if (!method.id().equals(ref.id())) {
+                        continue;
+                    }
+                    model.markChanged(ref.element(), true);
+                    ref.element().getParent().remove(ref.element());
+                    changed = true;
+                }
+            }
+        }
+        if (changed) {
+            edited(before, method);
+        }
     }
 
     private void remove() {
@@ -638,7 +921,10 @@ final class BpfWorkspace implements BpfContracts.Workspace {
         public String getColumnName(int column) { return column == 0 ? "属性" : "值"; }
         public Object getValueAt(int row, int column) {
             String key = keys.get(row);
-            return column == 0 ? LABELS.getOrDefault(key, key) : selection.attr(key);
+            if (column == 0) {
+                return LABELS.getOrDefault(key, key);
+            }
+            return BOOLEANS.contains(key) ? selection.attr(key) : optionDisplay(key, selection.attr(key));
         }
         public boolean isCellEditable(int row, int column) {
             String key = keys.get(row);
@@ -650,7 +936,12 @@ final class BpfWorkspace implements BpfContracts.Workspace {
                     .contains(key.toLowerCase(java.util.Locale.ROOT));
         }
         public void setValueAt(Object value, int row, int column) {
-            editField(selection, keys.get(row), String.valueOf(value));
+            String key = keys.get(row);
+            String next = BOOLEANS.contains(key) ? String.valueOf(value) : optionValue(key, String.valueOf(value));
+            if (options(key) != null && sameOptionValue(key, selection.attr(key), next)) {
+                return;
+            }
+            editField(selection, key, next);
         }
     }
 
