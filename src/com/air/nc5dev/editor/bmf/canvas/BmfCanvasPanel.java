@@ -17,10 +17,11 @@ import com.air.nc5dev.editor.bmf.reference.BmfReferenceNavigation;
 import com.air.nc5dev.editor.bmf.validation.BmfMetadataLint;
 import com.air.nc5dev.editor.bmf.validation.BmfMetadataLintDialog;
 import com.air.nc5dev.editor.common.CanvasSideRail;
-
 import com.air.nc5dev.ui.DialogForm;
 import com.air.nc5dev.ui.ImportTableFieldsDialog;
 import com.air.nc5dev.ui.TemporaryDatabaseDialog;
+import com.air.nc5dev.ui.compoment.AutoFitJBTable;
+import com.air.nc5dev.ui.compoment.TableColumnWidths;
 import com.air.nc5dev.util.NCPropXmlUtil;
 import com.air.nc5dev.util.NcSearchQuery;
 import com.air.nc5dev.util.PinyinSearchUtil;
@@ -29,15 +30,11 @@ import com.air.nc5dev.util.meta.BmfAttributePath;
 import com.air.nc5dev.util.meta.BmfReferenceLookup;
 import com.air.nc5dev.util.meta.BmfValidationUtil;
 import com.air.nc5dev.util.meta.consts.PropertyDataTypeEnum;
-import com.air.nc5dev.vo.meta.PropertyDTO;
 import com.air.nc5dev.vo.NCDataSourceVO;
-import com.intellij.ide.util.PropertiesComponent;
-import com.intellij.openapi.progress.ProcessCanceledException;
+import com.air.nc5dev.vo.meta.PropertyDTO;
 import com.intellij.icons.AllIcons;
-import com.intellij.openapi.progress.EmptyProgressIndicator;
-import com.intellij.openapi.progress.ProgressIndicator;
-import com.intellij.openapi.progress.ProgressManager;
-import com.intellij.openapi.progress.Task;
+import com.intellij.ide.util.PropertiesComponent;
+import com.intellij.openapi.progress.*;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.ui.DialogWrapper;
 import com.intellij.openapi.ui.Messages;
@@ -51,84 +48,29 @@ import com.intellij.ui.DocumentAdapter;
 import com.intellij.ui.JBIntSpinner;
 import com.intellij.ui.JBSplitter;
 import com.intellij.ui.SearchTextField;
-import com.intellij.ui.components.JBLabel;
-import com.intellij.ui.components.JBList;
-import com.intellij.ui.components.JBScrollPane;
-import com.intellij.ui.components.JBTextArea;
-import com.intellij.ui.components.JBTextField;
-import com.air.nc5dev.ui.compoment.AutoFitJBTable;
-import com.air.nc5dev.ui.compoment.TableColumnWidths;
+import com.intellij.ui.components.*;
 import com.intellij.ui.table.JBTable;
 import com.intellij.util.ui.JBUI;
 import org.dom4j.Element;
 import org.jetbrains.annotations.NotNull;
 
-import java.beans.PropertyChangeListener;
-import java.util.concurrent.atomic.AtomicBoolean;
-
-import javax.swing.AbstractCellEditor;
-import javax.swing.BoxLayout;
-import javax.swing.DefaultListCellRenderer;
-import javax.swing.DefaultListModel;
-import javax.swing.JButton;
-import javax.swing.Icon;
-import javax.swing.JCheckBox;
-import javax.swing.JComboBox;
-import javax.swing.JComponent;
-import javax.swing.JList;
-import javax.swing.ListModel;
-import javax.swing.JPanel;
-import javax.swing.JPopupMenu;
-import javax.swing.JSeparator;
-import javax.swing.JMenuItem;
-import javax.swing.JMenu;
-import javax.swing.JTable;
-import javax.swing.JTabbedPane;
-import javax.swing.SwingConstants;
-import javax.swing.ListSelectionModel;
-import javax.swing.RowFilter;
-import javax.swing.RowSorter;
-import javax.swing.SortOrder;
-import javax.swing.SwingUtilities;
-import javax.swing.UIManager;
+import javax.swing.*;
 import javax.swing.event.DocumentEvent;
-import javax.swing.plaf.basic.BasicListUI;
-import javax.swing.plaf.basic.BasicTabbedPaneUI;
-import javax.swing.plaf.basic.BasicScrollBarUI;
-import javax.swing.plaf.basic.BasicSeparatorUI;
-import javax.swing.plaf.basic.BasicPopupMenuSeparatorUI;
-import javax.swing.plaf.basic.BasicComboBoxUI;
+import javax.swing.plaf.basic.*;
 import javax.swing.table.AbstractTableModel;
 import javax.swing.table.TableCellEditor;
 import javax.swing.table.TableRowSorter;
-import java.awt.BorderLayout;
-import java.awt.CardLayout;
-import java.awt.Component;
-import java.awt.FlowLayout;
-import java.awt.Rectangle;
-import java.awt.event.MouseAdapter;
-import java.awt.event.MouseEvent;
-import java.awt.event.KeyAdapter;
-import java.awt.event.KeyEvent;
-import java.awt.event.InputEvent;
-import javax.swing.KeyStroke;
-import javax.swing.AbstractAction;
-import javax.swing.Action;
+import java.awt.*;
+import java.awt.event.*;
+import java.beans.PropertyChangeListener;
 import java.util.List;
-import java.util.ArrayList;
-import java.util.LinkedHashSet;
-import java.util.Locale;
-import java.util.Set;
-import java.util.Map;
-import java.util.Objects;
-import java.util.function.Consumer;
+import java.util.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.Function;
-import java.util.Comparator;
 
-import static com.air.nc5dev.editor.bmf.canvas.BmfCanvasDocument.attr;
-import static com.air.nc5dev.editor.bmf.canvas.BmfCanvasDocument.isEntity;
-import static com.air.nc5dev.editor.bmf.canvas.BmfCanvasDocument.isEnum;
+import static com.air.nc5dev.editor.bmf.canvas.BmfCanvasDocument.*;
 
 /**
  * 编辑器画板直接操作独立文档模型，节点、属性和表格联动。
@@ -146,8 +88,11 @@ final class BmfCanvasPanel extends JPanel {
      * Non-modal form dialog: an OK callback replaces the synchronous showAndGet() result.
      */
     private abstract static class OkDialog extends DialogWrapper {
-        private Runnable okAction = () -> { };
-        /** 返回 boolean 的确认回调：返回 false（新增失败）时不关闭弹框，保留用户输入。 */
+        private Runnable okAction = () -> {
+        };
+        /**
+         * 返回 boolean 的确认回调：返回 false（新增失败）时不关闭弹框，保留用户输入。
+         */
         private java.util.function.BooleanSupplier okConfirm;
 
         OkDialog(@NotNull Project project) {
@@ -162,7 +107,9 @@ final class BmfCanvasPanel extends JPanel {
             }
         }
 
-        /** 批量新增等场景：回调返回 true 才关闭弹框，返回 false 时弹框保持打开。 */
+        /**
+         * 批量新增等场景：回调返回 true 才关闭弹框，返回 false 时弹框保持打开。
+         */
         final void onOkConfirm(java.util.function.BooleanSupplier action) {
             if (action != null) {
                 okConfirm = action;
@@ -189,7 +136,9 @@ final class BmfCanvasPanel extends JPanel {
         }
     }
 
-    /** 非模态提示框：显示消息 + 「确定」，不阻断流程。替代模态 Messages.showWarningDialog/showErrorDialog。 */
+    /**
+     * 非模态提示框：显示消息 + 「确定」，不阻断流程。替代模态 Messages.showWarningDialog/showErrorDialog。
+     */
     private void showNotice(String message, String title) {
         DialogWrapper dialog = new DialogWrapper(project) {
             {
@@ -219,7 +168,9 @@ final class BmfCanvasPanel extends JPanel {
         dialog.show();
     }
 
-    /** 非模态输入框：确认后把文本交给 onText，取消则不调用。替代模态 Messages.showInputDialog。 */
+    /**
+     * 非模态输入框：确认后把文本交给 onText，取消则不调用。替代模态 Messages.showInputDialog。
+     */
     private void showInput(String title, String label, String initial, Consumer<String> onText) {
         JBTextField field = new JBTextField(initial == null ? "" : initial);
         OkDialog dialog = new OkDialog(project) {
@@ -250,7 +201,9 @@ final class BmfCanvasPanel extends JPanel {
     private final DefaultListModel<Element> outlineModel = new DefaultListModel<>();
     private final JList<Element> outline = createOutlineList(outlineModel);
     private final RowModel rowModel = new RowModel();
-    /** 属性/枚举行拖拽排序状态：按住左键拖动已选行，松开后按落点重排。 */
+    /**
+     * 属性/枚举行拖拽排序状态：按住左键拖动已选行，松开后按落点重排。
+     */
     private final List<Element> dragItems = new ArrayList<>();
     private int dragPressRow = -1;
     private int dragInsertRow = -1;
@@ -279,10 +232,13 @@ final class BmfCanvasPanel extends JPanel {
     private final BmfCanvasDetails detailViews;
     private final JComponent referencesTab;
     private final JComponent objectsTab;
-    /** 布局状态：停靠 / 收起 / 最大化。悬浮能力留到 P1 扩展。 */
-    private enum PanelState { DOCKED, COLLAPSED, MAXIMIZED }
 
-    private enum PanelId { NAV, DETAILS, INSPECTOR, CANVAS }
+    /**
+     * 布局状态：停靠 / 收起 / 最大化。悬浮能力留到 P1 扩展。
+     */
+    private enum PanelState {DOCKED, COLLAPSED, MAXIMIZED}
+
+    private enum PanelId {NAV, DETAILS, INSPECTOR, CANVAS}
 
     private static final String SPLIT_NAV_KEY = "nc.bmf.canvas.split.nav";
     private static final String SPLIT_INSPECTOR_KEY = "nc.bmf.canvas.split.inspector";
@@ -322,7 +278,8 @@ final class BmfCanvasPanel extends JPanel {
     private NcSearchQuery fieldQuery = new NcSearchQuery("");
     private List<? extends RowSorter.SortKey> previousFieldSort = List.of();
     private final JBTable table = new AutoFitJBTable(rowModel) {
-        @Override protected void processMouseEvent(MouseEvent event) {
+        @Override
+        protected void processMouseEvent(MouseEvent event) {
             if (event.getID() == MouseEvent.MOUSE_PRESSED && SwingUtilities.isLeftMouseButton(event)
                     && hasRowActions() && file.isWritable() && getSelectedRowCount() > 1
                     && !event.isControlDown() && !event.isShiftDown() && !event.isMetaDown()) {
@@ -339,7 +296,11 @@ final class BmfCanvasPanel extends JPanel {
                 MouseEvent press = deferredRowPress;
                 deferredRowPress = null;
                 if (dragging) {
-                    try { finishRowDrag(); } finally { resetRowDrag(); }
+                    try {
+                        finishRowDrag();
+                    } finally {
+                        resetRowDrag();
+                    }
                     return;
                 }
                 super.processMouseEvent(press);
@@ -347,7 +308,8 @@ final class BmfCanvasPanel extends JPanel {
             super.processMouseEvent(event);
         }
 
-        @Override protected void processMouseMotionEvent(MouseEvent event) {
+        @Override
+        protected void processMouseMotionEvent(MouseEvent event) {
             if (event.getID() == MouseEvent.MOUSE_DRAGGED && deferredRowPress != null) {
                 updateRowDrag(event);
                 return;
@@ -411,11 +373,17 @@ final class BmfCanvasPanel extends JPanel {
         }
     };
     private Element selection;
-    /** 与独立 XML视图共享的会话：双向定位跳转通道。 */
+    /**
+     * 与独立 XML视图共享的会话：双向定位跳转通道。
+     */
     private final BmfEditorSession session;
-    /** 抑制回环：响应 XML视图定位而 select 时，不再把选中广播回去。 */
+    /**
+     * 抑制回环：响应 XML视图定位而 select 时，不再把选中广播回去。
+     */
     private final AtomicBoolean applyingRemoteSelection = new AtomicBoolean(false);
-    /** XML视图光标定位到某节点 → 画板反向选中。 */
+    /**
+     * XML视图光标定位到某节点 → 画板反向选中。
+     */
     private final PropertyChangeListener xmlSelectionListener = e -> applyXmlSelection();
     private BmfReferenceLookup.Result referenceMatches;
     private int referenceJumpRequest;
@@ -472,7 +440,7 @@ final class BmfCanvasPanel extends JPanel {
         tools.add(readTable);
         tools.add(compareDatabase);
         tools.add(button("元数据体检…", this::lintMetadata));
-        tools.add(button("重新加载元数据信息", this::confirmReloadMetadata));
+        tools.add(button("重新加载元数据信息", "清空所有元数据读取缓存 重新读取整个缓存", this::confirmReloadMetadata));
         // 缩放使用轻量菜单，避免创建依赖 ScrollBarUI 的 Swing 下拉列表。
         // Use a lightweight zoom menu to avoid creating a Swing combo popup that needs ScrollBarUI.
         zoomButton = new JButton("100% ▾");
@@ -573,7 +541,11 @@ final class BmfCanvasPanel extends JPanel {
 
             @Override
             public void mouseReleased(MouseEvent event) {
-                try { if (dragging) finishRowDrag(); } finally { resetRowDrag(); }
+                try {
+                    if (dragging) finishRowDrag();
+                } finally {
+                    resetRowDrag();
+                }
             }
         });
         table.addMouseMotionListener(new MouseAdapter() {
@@ -650,17 +622,29 @@ final class BmfCanvasPanel extends JPanel {
     private void installShortcuts() {
         int ctrl = InputEvent.CTRL_DOWN_MASK;
         registerAction("bmf.undo", KeyStroke.getKeyStroke(KeyEvent.VK_Z, ctrl), new AbstractAction() {
-            @Override public void actionPerformed(java.awt.event.ActionEvent e) { undo(); }
+            @Override
+            public void actionPerformed(java.awt.event.ActionEvent e) {
+                undo();
+            }
         });
         registerAction("bmf.redo", KeyStroke.getKeyStroke(KeyEvent.VK_Y, ctrl), new AbstractAction() {
-            @Override public void actionPerformed(java.awt.event.ActionEvent e) { redo(); }
+            @Override
+            public void actionPerformed(java.awt.event.ActionEvent e) {
+                redo();
+            }
         });
         registerAction("bmf.redo2", KeyStroke.getKeyStroke(KeyEvent.VK_Z, ctrl | InputEvent.SHIFT_DOWN_MASK),
                 new AbstractAction() {
-            @Override public void actionPerformed(java.awt.event.ActionEvent e) { redo(); }
-        });
+                    @Override
+                    public void actionPerformed(java.awt.event.ActionEvent e) {
+                        redo();
+                    }
+                });
         registerAction("bmf.find", KeyStroke.getKeyStroke(KeyEvent.VK_F, ctrl), new AbstractAction() {
-            @Override public void actionPerformed(java.awt.event.ActionEvent e) { openSearch(); }
+            @Override
+            public void actionPerformed(java.awt.event.ActionEvent e) {
+                openSearch();
+            }
         });
     }
 
@@ -717,12 +701,12 @@ final class BmfCanvasPanel extends JPanel {
             select(note, true);
         })));
         palette.add(button("添加引用…", this::addGraphReference));
-        palette.add(button("生成 Java…", () -> generateArtifacts(true)));
-        palette.add(button("建表 SQL…", () -> generateArtifacts(false)));
-        palette.add(button("发布 Swing 节点…", this::publishSwingNode));
+        palette.add(button("生成 Java…", "生成实体的VO类等", () -> generateArtifacts(true)));
+        palette.add(button("建表 SQL…", "生成实体的建表sql或直接执行", () -> generateArtifacts(false)));
+        palette.add(button("发布 重量端(NC6系列) 节点…", this::publishSwingNode));
         if (BmfLcdpDialog.supports(project)) {
             for (BmfLcdpPlan.Kind kind : BmfLcdpPlan.Kind.values()) {
-                palette.add(button(kind + "…", () -> {
+                palette.add(button(kind + "…", kind.getDesc(), () -> {
                     if (commitCell()) {
                         BmfLcdpDialog.open(project, file, kind, document::snapshot);
                     }
@@ -768,13 +752,15 @@ final class BmfCanvasPanel extends JPanel {
         searchBar.setVisible(false);
         nodeSearch.getTextEditor().getEmptyText().setText("搜索节点：名称 / 编码 / 显示名 / 表名，支持拼音与首字母");
         nodeSearch.addDocumentListener(new DocumentAdapter() {
-            @Override protected void textChanged(DocumentEvent e) {
+            @Override
+            protected void textChanged(DocumentEvent e) {
                 if (!searchBar.isVisible()) return;
                 runNodeSearch();
             }
         });
         java.awt.event.KeyAdapter keys = new java.awt.event.KeyAdapter() {
-            @Override public void keyPressed(java.awt.event.KeyEvent e) {
+            @Override
+            public void keyPressed(java.awt.event.KeyEvent e) {
                 if (e.getKeyCode() == KeyEvent.VK_ESCAPE) closeSearch();
                 else if (e.getKeyCode() == KeyEvent.VK_ENTER) nextSearchHit(e.isShiftDown());
             }
@@ -894,7 +880,8 @@ final class BmfCanvasPanel extends JPanel {
             }
         }
         addRowMenuItem(menu, "重新自动布局", this::autoLayout, file.isWritable());
-        addRowMenuItem(menu, canvasState == PanelState.MAXIMIZED ? "还原画布布局" : "最大化画布", this::toggleCanvasMaximize, true);
+        addRowMenuItem(menu, canvasState == PanelState.MAXIMIZED ? "还原画布布局" : "最大化画布", this::toggleCanvasMaximize,
+                true);
         addRowMenuItem(menu, "元数据体检…", this::lintMetadata, true);
         JMenuItem generateJava = new JMenuItem("生成 Java 源代码…");
         generateJava.addActionListener(event -> generateArtifacts(true));
@@ -1196,7 +1183,9 @@ final class BmfCanvasPanel extends JPanel {
         }
     }
 
-    /** XML视图光标移动到某元素 → 在画板中按持久 id 找到对应节点并选中（不回播，避免回环）。 */
+    /**
+     * XML视图光标移动到某元素 → 在画板中按持久 id 找到对应节点并选中（不回播，避免回环）。
+     */
     private void applyXmlSelection() {
         String id = BmfEditorSession.idFromKey(session.selectedKey());
         if (id == null || id.isEmpty()) return;
@@ -1215,7 +1204,9 @@ final class BmfCanvasPanel extends JPanel {
         else javax.swing.SwingUtilities.invokeLater(r);
     }
 
-    /** 在画板模型里按持久 id 查找节点或字段；字段 id 与节点 id 均可能命中。 */
+    /**
+     * 在画板模型里按持久 id 查找节点或字段；字段 id 与节点 id 均可能命中。
+     */
     private Element findNodeById(String id) {
         for (Element node : document.nodes()) {
             if (id.equals(attr(node, "id"))) return node;
@@ -1541,7 +1532,9 @@ final class BmfCanvasPanel extends JPanel {
         });
     }
 
-    /** 找下一个未占用的自定义项序号，供单个新增与批量新增共用。 */
+    /**
+     * 找下一个未占用的自定义项序号，供单个新增与批量新增共用。
+     */
     private int nextCustomIndex(String prefix) {
         List<Element> fields = document.items(selection);
         Set<String> names = fields.stream().map(field -> attr(field, "name").toLowerCase(Locale.ROOT))
@@ -1668,7 +1661,9 @@ final class BmfCanvasPanel extends JPanel {
         form.show();
     }
 
-    /** 返回是否成功写入；失败时返回 false 让弹框保持打开，输入不丢失。 */
+    /**
+     * 返回是否成功写入；失败时返回 false 让弹框保持打开，输入不丢失。
+     */
     private boolean applyBatchFields(String text) {
         // 全部校验后再写入节点，防止一行格式错误导致半批字段写入。
         // Validate the whole batch before updating the model so a bad line cannot leave a partial import.
@@ -1881,7 +1876,9 @@ final class BmfCanvasPanel extends JPanel {
         }.queue();
     }
 
-    /** 应用勾选的字段差异；新增项按原合并逻辑追加，删除类差异不执行。 */
+    /**
+     * 应用勾选的字段差异；新增项按原合并逻辑追加，删除类差异不执行。
+     */
     private void applyDatabaseDiff(BmfDatabaseMetadata.Snapshot snapshot, BmfDatabaseDiffDialog dialog) {
         if (!activeEditor.getAsBoolean() || !commitCell()) return;
         int applied = BmfDatabaseDiff.apply(document, dialog.selected());
@@ -1909,7 +1906,9 @@ final class BmfCanvasPanel extends JPanel {
                 + " · Ctrl+S 保存");
     }
 
-    /** 元数据体检：建表/Java 生成相关问题一次性列出，可定位、可一键修复。 */
+    /**
+     * 元数据体检：建表/Java 生成相关问题一次性列出，可定位、可一键修复。
+     */
     private void lintMetadata() {
         if (!commitCell()) return;
         List<BmfMetadataLint.Issue> issues;
@@ -1942,7 +1941,9 @@ final class BmfCanvasPanel extends JPanel {
         status.setText("已修复 " + done + " 项 · Ctrl+S 保存");
     }
 
-    /** 体检/差异双击定位：选中所属实体，并把字段行滚动到可见位置。 */
+    /**
+     * 体检/差异双击定位：选中所属实体，并把字段行滚动到可见位置。
+     */
     private void locateField(Element node, Element field) {
         if (node == null || !document.nodes().contains(node)) return;
         select(node, true);
@@ -2031,7 +2032,9 @@ final class BmfCanvasPanel extends JPanel {
         form.show();
     }
 
-    /** 返回是否成功写入；失败时返回 false 让弹框保持打开，输入不丢失。 */
+    /**
+     * 返回是否成功写入；失败时返回 false 让弹框保持打开，输入不丢失。
+     */
     private boolean applyEnumBatch(String text) {
         List<String[]> definitions = new ArrayList<>();
         Set<String> existing = document.items(selection).stream().map(item -> attr(item, "enumValue"))
@@ -2070,7 +2073,9 @@ final class BmfCanvasPanel extends JPanel {
         return true;
     }
 
-    /** 拖拽插入线呼吸动画：定时推进相位并重绘表格。 */
+    /**
+     * 拖拽插入线呼吸动画：定时推进相位并重绘表格。
+     */
     private void startDragAnimation() {
         stopDragAnimation();
         dragAnimTimer = new javax.swing.Timer(70, event -> {
@@ -2111,7 +2116,9 @@ final class BmfCanvasPanel extends JPanel {
         table.repaint();
     }
 
-    /** 松开左键：把拖拽的行移动到落点位置（视图行换算为模型下标）。 */
+    /**
+     * 松开左键：把拖拽的行移动到落点位置（视图行换算为模型下标）。
+     */
     private void finishRowDrag() {
         if (dragInsertRow < 0 || dragItems.isEmpty()) return;
         List<Element> current = document.items(selection);
@@ -2295,7 +2302,8 @@ final class BmfCanvasPanel extends JPanel {
         // After publication only refresh metadata. Re-read BD_REFINFO on explicit global reload.
         status.setText("正在重新加载元数据信息…");
         refreshReferences(true, global);
-        if (global) BmfRefInfoCatalog.load(project, true, items -> {});
+        if (global) BmfRefInfoCatalog.load(project, true, items -> {
+        });
     }
 
     private void refreshReferences(boolean force) {
@@ -2342,7 +2350,8 @@ final class BmfCanvasPanel extends JPanel {
 
             @Override
             public void onCancel() {
-                if (force && reportStatus && activeEditor.getAsBoolean() && revision == referenceRequest) status.setText("已取消元数据扫描");
+                if (force && reportStatus && activeEditor.getAsBoolean() && revision == referenceRequest)
+                    status.setText("已取消元数据扫描");
             }
 
             @Override
@@ -2485,7 +2494,9 @@ final class BmfCanvasPanel extends JPanel {
         changed.run();
     }
 
-    /** XML 视图直接编辑后应用到画板：先安全校验，记录一次撤销点，再走统一的 restore + 全量重建。 */
+    /**
+     * XML 视图直接编辑后应用到画板：先安全校验，记录一次撤销点，再走统一的 restore + 全量重建。
+     */
     void applyXmlFromView(String xml) {
         if (!commitCell()) throw new IllegalArgumentException("请先结束当前单元格编辑");
         String selectedId = selection == null ? "" : attr(selection, "id");
@@ -2503,8 +2514,10 @@ final class BmfCanvasPanel extends JPanel {
         applyHistory(xml);
         // XML 应用会重建 DOM 节点，按持久 ID 恢复原来的画板选择。
         // XML replaces DOM nodes, so restore the canvas selection by its persistent ID.
-        if (!selectedId.isEmpty()) java.util.stream.Stream.concat(document.nodes().stream(), document.relations().stream())
-                .filter(node -> selectedId.equals(attr(node, "id"))).findFirst().ifPresent(node -> select(node, false));
+        if (!selectedId.isEmpty())
+            java.util.stream.Stream.concat(document.nodes().stream(), document.relations().stream())
+                    .filter(node -> selectedId.equals(attr(node, "id"))).findFirst().ifPresent(node -> select(node,
+                            false));
         status.setText("已应用 XML 视图的修改 · Ctrl+S 保存");
     }
 
@@ -2541,7 +2554,12 @@ final class BmfCanvasPanel extends JPanel {
     }
 
     private static JButton button(String label, Runnable action) {
+        return button(label, label, action);
+    }
+
+    private static JButton button(String label, String toolTipText, Runnable action) {
         JButton button = new JButton(label);
+        button.setToolTipText(toolTipText);
         button.addActionListener(event -> action.run());
         return button;
     }
@@ -2751,7 +2769,8 @@ final class BmfCanvasPanel extends JPanel {
         private Element field;
         private String original;
         private int editRevision;
-        private Runnable refreshOpenChoices = () -> {};
+        private Runnable refreshOpenChoices = () -> {
+        };
 
         RefNameEditor() {
             options.setToolTipText("从参照目录选择；弹层内可按名称 / 编码 / 类名 / 表名 / 拼音筛选");
@@ -2772,7 +2791,8 @@ final class BmfCanvasPanel extends JPanel {
             original = Objects.toString(value, "");
             text.setText(original);
             candidates = List.of();
-            refreshOpenChoices = () -> {};
+            refreshOpenChoices = () -> {
+            };
             int revision = ++editRevision;
             Element selectedField = field;
             // 等 JTable 安装编辑控件后再加载，旧结果不能覆盖正在编辑的下一行。
@@ -2966,20 +2986,25 @@ final class BmfCanvasPanel extends JPanel {
             content.add(filter, BorderLayout.NORTH);
             content.add(results, BorderLayout.CENTER);
             content.add(pending, BorderLayout.SOUTH);
-            refreshOpenChoices = () -> { if (popup.isVisible()) refill.run(); };
+            refreshOpenChoices = () -> {
+                if (popup.isVisible()) refill.run();
+            };
             // 关闭后断开刷新回调与候选数据，避免弹层的组件被长期持有。
             // Drop the refresh callback and row data on close so the popup components are not retained.
             popup.addListener(new JBPopupListener() {
                 @Override
                 public void onClosed(@NotNull LightweightWindowEvent event) {
-                    refreshOpenChoices = () -> {};
+                    refreshOpenChoices = () -> {
+                    };
                     model.clear();
                 }
             });
             popup.showUnderneathOf(options);
         }
 
-        /** 在候选列表内上下移动选中项，越界时停在首尾。 Move the list selection within bounds. */
+        /**
+         * 在候选列表内上下移动选中项，越界时停在首尾。 Move the list selection within bounds.
+         */
         private void moveSelection(JList<BmfRefInfoCatalog.Entry> list, int delta) {
             int size = list.getModel().getSize();
             if (size == 0) return;
@@ -3078,7 +3103,8 @@ final class BmfCanvasPanel extends JPanel {
         private final JBTextField table = new JBTextField(28);
         private final JBTextField className = new JBTextField(36);
         private final JCheckBox primaryKey = new JCheckBox("同时建立主键字段", true);
-        private Runnable onOk = () -> { };
+        private Runnable onOk = () -> {
+        };
 
         NodeForm(Project project, boolean enumeration) {
             super(project);
@@ -3096,7 +3122,8 @@ final class BmfCanvasPanel extends JPanel {
         }
 
         void setOnOk(Runnable onOk) {
-            this.onOk = onOk != null ? onOk : () -> { };
+            this.onOk = onOk != null ? onOk : () -> {
+            };
         }
 
         @Override
@@ -3141,7 +3168,9 @@ final class BmfCanvasPanel extends JPanel {
         }
     }
 
-    /** 画板关闭时写回布局偏好并注销双向定位监听，避免会话持有已销毁面板。由 BmfFileEditor.dispose 调用。 */
+    /**
+     * 画板关闭时写回布局偏好并注销双向定位监听，避免会话持有已销毁面板。由 BmfFileEditor.dispose 调用。
+     */
     void dispose() {
         if (layoutDisposed) return;
         layoutDisposed = true;
@@ -3150,7 +3179,9 @@ final class BmfCanvasPanel extends JPanel {
         if (session != null) session.removeSelectionListener(xmlSelectionListener);
     }
 
-    /** 装配右侧属性区的标题条和属性表单。 */
+    /**
+     * 装配右侧属性区的标题条和属性表单。
+     */
     private void buildInspector(JBSplitter detailsSplitter) {
         inspector = new JPanel(new BorderLayout());
         inspectorHeader = createPanelHeader("属性",
@@ -3163,13 +3194,17 @@ final class BmfCanvasPanel extends JPanel {
 
     }
 
-    /** 创建三块面板共用的标题条；所有按钮均在运行时创建，避免 JRebel 热更新残留旧实例。 */
+    /**
+     * 创建三块面板共用的标题条；所有按钮均在运行时创建，避免 JRebel 热更新残留旧实例。
+     */
     private PanelHeader createPanelHeader(String title, Runnable onCollapse, Runnable onMaximize,
                                           Runnable onRestoreDefault) {
         return new PanelHeader(title, onCollapse, onMaximize, onRestoreDefault);
     }
 
-    /** 统一标题条：标题、收起/展开、最大化/还原、恢复默认布局。 */
+    /**
+     * 统一标题条：标题、收起/展开、最大化/还原、恢复默认布局。
+     */
     private static final class PanelHeader extends JPanel {
         private JComponent titleComponent;
         private final JButton collapseButton;
@@ -3216,7 +3251,9 @@ final class BmfCanvasPanel extends JPanel {
         }
     }
 
-    /** 统一状态入口：最大化全局互斥，任何变更立即持久化并重建布局。 */
+    /**
+     * 统一状态入口：最大化全局互斥，任何变更立即持久化并重建布局。
+     */
     private void setPanelState(PanelId id, PanelState state) {
         PanelState safeState = state == null ? PanelState.DOCKED : state;
         if (safeState == PanelState.MAXIMIZED) {
@@ -3277,7 +3314,9 @@ final class BmfCanvasPanel extends JPanel {
         setPanelState(id, stateOf(id) == PanelState.MAXIMIZED ? PanelState.DOCKED : PanelState.MAXIMIZED);
     }
 
-    /** 画布最大化入口，供右键菜单调用。 */
+    /**
+     * 画布最大化入口，供右键菜单调用。
+     */
     private void toggleCanvasMaximize() {
         togglePanelMaximized(PanelId.CANVAS);
     }
@@ -3304,7 +3343,9 @@ final class BmfCanvasPanel extends JPanel {
         }
     }
 
-    /** 最大化前先从 splitter 摘下目标，避免同一组件同时挂在 splitter 与 workspace。 */
+    /**
+     * 最大化前先从 splitter 摘下目标，避免同一组件同时挂在 splitter 与 workspace。
+     */
     private void detachFromSplitter(PanelId id) {
         switch (id) {
             case NAV:
@@ -3393,7 +3434,9 @@ final class BmfCanvasPanel extends JPanel {
         }
     }
 
-    /** 一键恢复默认比例、展开状态与停靠布局，并清除旧持久化值。 */
+    /**
+     * 一键恢复默认比例、展开状态与停靠布局，并清除旧持久化值。
+     */
     private void resetLayout() {
         if (!commitCell()) return;
         navState = PanelState.DOCKED;
@@ -3434,7 +3477,7 @@ final class BmfCanvasPanel extends JPanel {
     }
 
     private static float readProportion(PropertiesComponent propertiesComponent, String key,
-                                         float defaultValue, float min, float max) {
+                                        float defaultValue, float min, float max) {
         try {
             float value = Float.parseFloat(propertiesComponent.getValue(key, Float.toString(defaultValue)));
             if (!Float.isFinite(value)) return defaultValue;
@@ -3476,7 +3519,9 @@ final class BmfCanvasPanel extends JPanel {
         }
     }
 
-    /** 防止手工修改配置导致多个面板同时最大化；保留第一个，其余降级为停靠。 */
+    /**
+     * 防止手工修改配置导致多个面板同时最大化；保留第一个，其余降级为停靠。
+     */
     private void ensureSingleMaximized() {
         PanelState[] states = {navState, detailsState, inspectorState, canvasState};
         boolean found = false;

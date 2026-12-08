@@ -67,6 +67,9 @@ final class BpfWorkspace implements BpfContracts.Workspace {
     private final JLabel status = new JLabel();
     private final Diagram diagram = new Diagram();
     private final JButton zoom = new JButton("100% ▾");
+    private final BpfInterfaceView interfaceView = new BpfInterfaceView(this::select, this::editField,
+            owner -> addChild(owner, BpfNodeKind.OPERATION), method -> addChild(method, BpfNodeKind.PARAMETER),
+            this::addImplementation, this::remove, this::move);
     private final Properties properties = new Properties();
     private final JBTable table = new JBTable(properties) {
         @Override public TableCellEditor getCellEditor(int row, int column) {
@@ -91,6 +94,9 @@ final class BpfWorkspace implements BpfContracts.Workspace {
     private String appliedXml;
     private boolean selecting;
     private boolean disposed;
+    private BpfNodeKind placementTool;
+    private BpfRelationKind relationTool;
+    private BpfNode relationStart;
 
     BpfWorkspace(Project project, VirtualFile file, BpfLoadResult result) {
         this.project = project;
@@ -146,6 +152,14 @@ final class BpfWorkspace implements BpfContracts.Workspace {
             if (path instanceof Item) select(((Item) path).node);
         });
         table.putClientProperty("terminateEditOnFocusLost", Boolean.TRUE);
+        panel.getInputMap(JComponent.WHEN_ANCESTOR_OF_FOCUSED_COMPONENT)
+                .put(KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_ESCAPE, 0), "bpf.select");
+        panel.getActionMap().put("bpf.select", new AbstractAction() {
+            @Override
+            public void actionPerformed(java.awt.event.ActionEvent event) {
+                setTool(null, null);
+            }
+        });
         refresh(model.component());
         session.attach(this, result);
         session.addSelectionListener(selectionListener);
@@ -157,6 +171,10 @@ final class BpfWorkspace implements BpfContracts.Workspace {
         JBSplitter split = new JBSplitter(false, 0.75f);
         JPanel navigation = new JPanel(new BorderLayout());
         JPanel inspector = new JPanel(new BorderLayout());
+        JBSplitter main = new JBSplitter(true, 0.65f);
+        JPanel modelView = new JPanel(new BorderLayout());
+        JPanel palette = buildPalette();
+        JPanel tools = new JPanel(new BorderLayout());
         JPanel navigationRail = CanvasSideRail.create("‹", "展开模型对象", () -> {
             canvas.remove(content);
             split.setFirstComponent(content);
@@ -170,6 +188,9 @@ final class BpfWorkspace implements BpfContracts.Workspace {
             canvas.revalidate();
             canvas.repaint();
         });
+        JPanel modelRail = CanvasSideRail.create("⌃", "展开操作接口模型视图", () ->
+                main.setSecondComponent(modelView));
+        JPanel paletteRail = CanvasSideRail.create("‹", "展开工具箱", () -> tools.setVisible(true));
         navigation.add(sidebarHeader("模型对象", () -> {
             split.setSecondComponent(null);
             split.setFirstComponent(null);
@@ -187,13 +208,60 @@ final class BpfWorkspace implements BpfContracts.Workspace {
         }), BorderLayout.NORTH);
         navigation.add(new JBScrollPane(outline), BorderLayout.CENTER);
         inspector.add(new JBScrollPane(table), BorderLayout.CENTER);
-        content.setFirstComponent(new JBScrollPane(diagram));
+        modelView.add(sidebarHeader("模型视图（操作接口）", () -> {
+            main.setSecondComponent(null);
+            modelRail.setVisible(true);
+        }), BorderLayout.NORTH);
+        modelView.add(interfaceView, BorderLayout.CENTER);
+        JPanel graphPanel = new JPanel(new BorderLayout());
+        graphPanel.add(new JBScrollPane(diagram), BorderLayout.CENTER);
+        tools.add(sidebarHeader("Palette", () -> {
+            tools.setVisible(false);
+            paletteRail.setVisible(true);
+            setTool(null, null);
+        }), BorderLayout.NORTH);
+        tools.add(palette, BorderLayout.CENTER);
+        graphPanel.add(tools, BorderLayout.EAST);
+        main.setFirstComponent(graphPanel);
+        main.setSecondComponent(modelView);
+        content.setFirstComponent(main);
         content.setSecondComponent(inspector);
         split.setFirstComponent(content);
         split.setSecondComponent(navigation);
         canvas.add(split, BorderLayout.CENTER);
-        canvas.add(CanvasSideRail.stack(navigationRail, inspectorRail), BorderLayout.EAST);
+        canvas.add(CanvasSideRail.stack(navigationRail, inspectorRail, modelRail, paletteRail), BorderLayout.EAST);
         return canvas;
+    }
+
+    private JPanel buildPalette() {
+        JPanel palette = new JPanel();
+        palette.setLayout(new BoxLayout(palette, BoxLayout.Y_AXIS));
+        button(palette, "选择", () -> setTool(null, null));
+        palette.add(new JLabel("业务组件"));
+        button(palette, "接口", () -> setTool(BpfNodeKind.OPINTERFACE, null));
+        button(palette, "业务操作", () -> setTool(BpfNodeKind.BUSIOPERATION, null));
+        button(palette, "业务活动", () -> setTool(BpfNodeKind.ACTIVITY, null));
+        button(palette, "注释", () -> setTool(BpfNodeKind.NOTE, null));
+        palette.add(new JLabel("关联关系"));
+        for (BpfRelationKind kind : BpfRelationKind.values()) {
+            button(palette, kind.label, () -> setTool(null, kind));
+        }
+        return palette;
+    }
+
+    private void setTool(BpfNodeKind placement, BpfRelationKind relation) {
+        placementTool = placement;
+        relationTool = relation;
+        relationStart = null;
+        diagram.setCursor(Cursor.getPredefinedCursor(placement == null && relation == null
+                ? Cursor.DEFAULT_CURSOR : Cursor.CROSSHAIR_CURSOR));
+        if (placement != null) {
+            status.setText("点击画板空白处放置节点，Esc 退出");
+        } else if (relation != null) {
+            status.setText("绘制" + relation.label + "：请先选择起点");
+        } else {
+            updateStatus();
+        }
     }
 
     private JComponent sidebarHeader(String title, Runnable collapse) {
@@ -239,6 +307,17 @@ final class BpfWorkspace implements BpfContracts.Workspace {
                 item.add(child);
                 for (var parameter : model.parameters(method)) child.add(new Item(parameter));
             }
+            for (var implementation : node.implementations()) {
+                item.add(new Item(implementation));
+            }
+        }
+        for (BpfNode node : model.diagramNodes()) {
+            if (!(node instanceof BpfBusiOperation) && !(node instanceof BpfOpInterface)) {
+                root.add(new Item(node));
+            }
+        }
+        for (BpfDependConnection connection : model.connections()) {
+            root.add(new Item(connection, BpfRelationKind.of(connection.element().getName()).label));
         }
         selecting = true;
         outline.setModel(new DefaultTreeModel(root));
@@ -261,6 +340,7 @@ final class BpfWorkspace implements BpfContracts.Workspace {
             break;
         }
         properties.refresh();
+        interfaceView.showSelection(selection);
         diagram.repaint();
         if (selection.kind() != BpfNodeKind.REFOPERATION && !selection.id().isBlank()) {
             session.setSelectedKey("id:" + selection.id());
@@ -287,20 +367,47 @@ final class BpfWorkspace implements BpfContracts.Workspace {
             Messages.showInfoMessage(project, "请先在大纲中选择所属接口或方法。", "新增 BPF 对象");
             return;
         }
+        if (kind == BpfNodeKind.OPERATION || kind == BpfNodeKind.PARAMETER) {
+            addChild(selection, kind);
+            return;
+        }
+        Point position = new Point(Math.max(24, (int) (diagram.getPreferredSize().width / diagram.scale()) - 12), 24);
+        addDiagramNode(kind, position);
+    }
+
+    private void addChild(BpfNode owner, BpfNodeKind kind) {
+        if (owner == null || !commitCell()) {
+            return;
+        }
         String name = Messages.showInputDialog(project, "输入对象编码", "新增 BPF 对象", null);
         if (name == null || name.isBlank()) return;
         String before = currentXml();
-        Point position = new Point(24 + diagram.getPreferredSize().width - 160, 24);
-        BpfNode created;
-        switch (kind) {
-            case BUSIOPERATION: created = model.addBusiOperation(name.trim(), name.trim(), position); break;
-            case OPINTERFACE: created = model.addOpInterface(name.trim(), name.trim(), position); break;
-            case OPERATION: created = model.addOperation((BpfOpInterface) selection, name.trim()); break;
-            case PARAMETER: created = model.addParameter((BpfOperation) selection, name.trim()); break;
-            default: return;
+        BpfNode created = kind == BpfNodeKind.OPERATION ? model.addOperation((BpfOpInterface) owner, name.trim())
+                : model.addParameter((BpfOperation) owner, name.trim());
+        edited(before, created);
+    }
+
+    private void addDiagramNode(BpfNodeKind kind, Point position) {
+        boolean note = kind == BpfNodeKind.NOTE;
+        String name = Messages.showInputDialog(project, note ? "输入注释内容" : "输入对象编码", "新增 BPF 对象", null);
+        if (name == null || name.isBlank()) {
+            return;
         }
+        String before = currentXml();
+        BpfNode created = model.addDiagramNode(kind, name.trim(), position);
         BpfAttrs.set(created.element(), "versionType", "0");
         edited(before, created);
+    }
+
+    private void addImplementation(BpfNode owner) {
+        if (!(owner instanceof BpfOpInterface) || !commitCell()) {
+            return;
+        }
+        String name = Messages.showInputDialog(project, "输入实现类全名", "新增操作接口实现类", null);
+        if (name != null && !name.isBlank()) {
+            String before = currentXml();
+            edited(before, model.addImplementation((BpfOpInterface) owner, name.trim()));
+        }
     }
 
     private void link() {
@@ -325,17 +432,50 @@ final class BpfWorkspace implements BpfContracts.Workspace {
     }
 
     private void remove() {
-        if (!commitCell() || selection.kind() == BpfNodeKind.COMPONENT) return;
-        if (Messages.showYesNoDialog(project, "删除「" + selection.label() + "」及其下级和关联记录？",
+        remove(selection);
+    }
+
+    private void remove(BpfNode node) {
+        if (node == null || !commitCell() || node.kind() == BpfNodeKind.COMPONENT
+                || node.kind() == BpfNodeKind.UNKNOWN) {
+            return;
+        }
+        if (Messages.showYesNoDialog(project, "删除「" + node.label() + "」及其下级和关联记录？",
                 "删除 BPF 对象", Messages.getWarningIcon()) != Messages.YES) return;
+        BpfNode parent = BpfNodeFactory.wrap(node.element().getParent().getParent());
         String before = currentXml();
-        if (model.remove(selection, true)) edited(before, model.component());
+        if (model.remove(node, true)) {
+            edited(before, parent != null && parent.kind() != BpfNodeKind.UNKNOWN ? parent : model.component());
+        }
     }
 
     private void move(boolean up) {
-        if (!commitCell()) return;
+        move(selection, up);
+    }
+
+    private void move(BpfNode node, boolean up) {
+        if (node == null || !commitCell()) {
+            return;
+        }
         String before = currentXml();
-        if (up ? model.moveUp(selection) : model.moveDown(selection)) edited(before, selection);
+        if (up ? model.moveUp(node) : model.moveDown(node)) {
+            edited(before, node);
+        }
+    }
+
+    private void editField(BpfNode node, String key, String value) {
+        String before = currentXml();
+        if (node.setAttr(key, value)) {
+            if (node.kind() == BpfNodeKind.NOTE && "displayName".equals(key)) {
+                var remark = node.element().element("remark");
+                if (remark == null) {
+                    remark = node.element().addElement("remark");
+                }
+                remark.setText(value);
+            }
+            model.markChanged(node.element(), false);
+            edited(before, node);
+        }
     }
 
     private void edited(String before, BpfNode preferred) {
@@ -368,8 +508,10 @@ final class BpfWorkspace implements BpfContracts.Workspace {
     boolean isDirty() { return !currentXml().equals(baseline); }
     byte[] encode(String candidate) { return image.encode(candidate); }
     public JComponent component() { return panel; }
-    public boolean commitCell() { return !table.isEditing() || table.getCellEditor().stopCellEditing(); }
-    public boolean isEditing() { return table.isEditing(); }
+    public boolean commitCell() {
+        return (!table.isEditing() || table.getCellEditor().stopCellEditing()) && interfaceView.commitCell();
+    }
+    public boolean isEditing() { return table.isEditing() || interfaceView.isEditing(); }
     public String currentXml() {
         if (appliedXml != null) return appliedXml;
         return baselineModel.equals(model.canonical()) ? baseline : image.fit(model.currentXml());
@@ -480,6 +622,9 @@ final class BpfWorkspace implements BpfContracts.Workspace {
             keys.add("description");
             if (selection instanceof BpfOpInterface) keys.addAll(List.of("fullClassName", "implClsName", "remote", "singleton", "transprop"));
             if (selection instanceof BpfBusiOperation) keys.addAll(List.of("fullClassName", "dataType", "needlog", "logtype"));
+            if (selection.kind() == BpfNodeKind.ACTIVITY) {
+                keys.addAll(List.of("fullClassName", "dataType", "visibility", "isAuthorization", "isService"));
+            }
             if (selection instanceof BpfOperation) keys.addAll(List.of("dataType", "defclassname", "methodException", "transKind"));
             if (selection instanceof BpfParameter) keys.addAll(List.of("dataType", "dataTypeStyle", "paramdefclassname", "isAggVO", "paramTypeForLog"));
             if (selection instanceof BpfComponent) keys.addAll(List.of("namespace", "ownModule", "preLoad", "version"));
@@ -498,17 +643,14 @@ final class BpfWorkspace implements BpfContracts.Workspace {
         public boolean isCellEditable(int row, int column) {
             String key = keys.get(row);
             return column == 1 && !(selection instanceof BpfRefOperation)
+                    && selection.kind() != BpfNodeKind.UNKNOWN
                     && !Set.of("id", "version", "versiontype", "componentid", "opitfid", "ownerelementid",
-                    "operationid", "sequence", "isbizmodel", "x", "y", "width", "height")
+                    "operationid", "sequence", "isbizmodel", "x", "y", "width", "height",
+                    "source", "target", "realsource", "realtarget")
                     .contains(key.toLowerCase(java.util.Locale.ROOT));
         }
         public void setValueAt(Object value, int row, int column) {
-            String before = currentXml();
-            BpfNode node = selection;
-            if (node.setAttr(keys.get(row), String.valueOf(value))) {
-                model.markChanged(node.element(), false);
-                edited(before, node);
-            }
+            editField(selection, keys.get(row), String.valueOf(value));
         }
     }
 
@@ -529,8 +671,13 @@ final class BpfWorkspace implements BpfContracts.Workspace {
                         return;
                     }
                     start = modelPoint(event.getPoint());
-                    dragged = graphNodes().stream().filter(node -> bounds(node).contains(start))
+                    BpfNode hit = graphNodes().stream().filter(node -> bounds(node).contains(start))
                             .reduce((first, last) -> last).orElse(null);
+                    if (placementTool != null || relationTool != null) {
+                        useTool(hit, start);
+                        return;
+                    }
+                    dragged = hit;
                     JViewport viewport = viewport();
                     if (dragged == null && viewport != null) {
                         panStart = event.getLocationOnScreen();
@@ -576,7 +723,9 @@ final class BpfWorkspace implements BpfContracts.Workspace {
                     preview = null;
                     panStart = null;
                     panOrigin = null;
-                    setCursor(Cursor.getDefaultCursor());
+                    if (placementTool == null && relationTool == null) {
+                        setCursor(Cursor.getDefaultCursor());
+                    }
                     repaint();
                 }
             };
@@ -591,6 +740,34 @@ final class BpfWorkspace implements BpfContracts.Workspace {
                     pane.dispatchEvent(SwingUtilities.convertMouseEvent(this, event, pane));
                 }
             });
+        }
+
+        private void useTool(BpfNode hit, Point position) {
+            if (placementTool != null) {
+                if (hit == null) {
+                    BpfNodeKind kind = placementTool;
+                    setTool(null, null);
+                    addDiagramNode(kind, position);
+                }
+                return;
+            }
+            if (hit == null) {
+                return;
+            }
+            if (relationStart == null) {
+                relationStart = hit;
+                select(hit);
+                status.setText("绘制" + relationTool.label + "：请选择终点，Esc 退出");
+                return;
+            }
+            try {
+                String before = currentXml();
+                var connection = model.connect(relationTool, relationStart, hit);
+                setTool(null, null);
+                edited(before, connection);
+            } catch (IllegalArgumentException error) {
+                status.setText(error.getMessage());
+            }
         }
 
         private JViewport viewport() {
@@ -637,9 +814,7 @@ final class BpfWorkspace implements BpfContracts.Workspace {
         }
 
         private List<BpfNode> graphNodes() {
-            List<BpfNode> nodes = new ArrayList<>(model.busiOperations());
-            nodes.addAll(model.opInterfaces());
-            return nodes;
+            return model.diagramNodes();
         }
         private Rectangle bounds(BpfNode node) {
             return dragged != null && node.element() == dragged.element() && preview != null
@@ -666,7 +841,7 @@ final class BpfWorkspace implements BpfContracts.Workspace {
             for (var source : model.busiOperations()) for (var ref : model.refOperations(source)) {
                 drawEdge(g, positions.get(source.id()), positions.get(ref.opItfID()));
             }
-            for (var connection : model.dependConnections()) {
+            for (var connection : model.connections()) {
                 drawEdge(g, positions.get(connection.source()), positions.get(connection.target()));
             }
             for (BpfNode node : nodes) {
@@ -678,11 +853,26 @@ final class BpfWorkspace implements BpfContracts.Workspace {
                 Shape clip = g.getClip();
                 g.clipRect(box.x + 4, box.y, Math.max(0, box.width - 8), box.height);
                 g.setColor(JBColor.foreground());
-                g.drawString(node instanceof BpfOpInterface ? "«操作接口»" : "业务操作", box.x + 6, box.y + 20);
+                g.drawString(nodeTitle(node), box.x + 6, box.y + 20);
                 g.drawString(node.label(), box.x + 6, box.y + 41);
                 g.setClip(clip);
             }
             g.dispose();
+        }
+
+        private String nodeTitle(BpfNode node) {
+            switch (node.kind()) {
+                case OPINTERFACE:
+                    return "操作接口";
+                case BUSIOPERATION:
+                    return "业务操作";
+                case ACTIVITY:
+                    return "业务活动";
+                case NOTE:
+                    return "注释";
+                default:
+                    return "外部引用";
+            }
         }
         private void drawEdge(Graphics2D g, Rectangle from, Rectangle to) {
             if (from == null || to == null) return;

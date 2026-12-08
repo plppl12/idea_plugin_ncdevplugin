@@ -2,7 +2,7 @@ package com.air.nc5dev.editor.bpf.model;
 
 import org.dom4j.Element;
 
-/** Read-only P0 wrapper for a historical dependConnection. */
+/** Diagram link with separate graphical and semantic endpoints in the XML. */
 public final class BpfDependConnection implements BpfNode {
     private final Element element;
 

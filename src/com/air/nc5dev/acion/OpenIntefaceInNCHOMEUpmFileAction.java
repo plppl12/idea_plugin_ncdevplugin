@@ -256,7 +256,7 @@ public class OpenIntefaceInNCHOMEUpmFileAction extends AbstractIdeaAction {
                     if (indicator.isCanceled() || project.isDisposed()) {
                         return FileVisitResult.TERMINATE;
                     }
-                    return ignoredDirs.contains(dir.getFileName().toString())
+                    return dir.getFileName() != null && ignoredDirs.contains(dir.getFileName().toString())
                             ? FileVisitResult.SKIP_SUBTREE : FileVisitResult.CONTINUE;
                 }
 

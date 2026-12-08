@@ -5,37 +5,42 @@ import com.air.nc5dev.editor.bmf.ddl.BmfDdlDialect;
 import com.air.nc5dev.editor.bmf.ddl.BmfDdlPlan;
 import com.air.nc5dev.editor.bmf.generation.BmfCanvasCodeGeneration;
 import com.air.nc5dev.util.meta.consts.PropertyDataTypeEnum;
-
+import lombok.Getter;
 import org.dom4j.Element;
 
 import javax.lang.model.SourceVersion;
 import java.time.LocalDateTime;
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.Objects;
+import java.util.*;
 
 import static com.air.nc5dev.editor.bmf.canvas.BmfCanvasDocument.attr;
 
-/** Builds an offline generation plan from the editor snapshot. */
+/**
+ * Builds an offline generation plan from the editor snapshot.
+ */
 public final class BmfLcdpPlan {
     static final String HISTORY_FORMAT = "1";
     static final int CODE_SEQUENCE_DIGITS = 8;
 
+    @Getter
     public enum Kind {
-        DESKTOP("代码定制"), REFERENCE("参照生成器"), MOBILE("移动代码定制");
+        DESKTOP("代码定制(NCC&高级版)", "NCC&高级版-低代码工厂-代码生成器"),
+        REFERENCE("参照生成器(NCC&高级版)", "NCC&高级版-低代码工厂-参照生成器"),
+        MOBILE("移动代码定制(NCC&高级版)", "NCC&高级版-低代码工厂-移动代码生成器");
 
         private final String title;
+        private final String desc;
 
-        Kind(String title) {
+        Kind(String title, String desc) {
             this.title = title;
+            this.desc = desc;
         }
 
         @Override
         public String toString() {
             return title;
         }
+
+
     }
 
     enum Layout {
@@ -93,7 +98,8 @@ public final class BmfLcdpPlan {
 
         PcOptions(FunctionType functionType, String menuCode, String menuName, boolean attachments, boolean printing,
                   boolean listDetails, boolean embeddedReports, boolean approvalFlow) {
-            this(functionType, menuCode, menuName, attachments, printing, listDetails, embeddedReports, approvalFlow, null);
+            this(functionType, menuCode, menuName, attachments, printing, listDetails, embeddedReports, approvalFlow,
+                    null);
         }
 
         PcOptions(FunctionType functionType, String menuCode, String menuName, boolean attachments, boolean printing,
@@ -193,9 +199,9 @@ public final class BmfLcdpPlan {
         final PcOptions pc;
 
         Settings(Kind kind, Layout layout, String module, String code, String name, String javaPackage,
-                    String codeField, String nameField, String parentField, boolean front, boolean java,
-                    boolean vo, boolean metadata, boolean ddl, String moduleCode, String appCategory,
-                    String orgType, String menuParent, String billType) {
+                 String codeField, String nameField, String parentField, boolean front, boolean java,
+                 boolean vo, boolean metadata, boolean ddl, String moduleCode, String appCategory,
+                 String orgType, String menuParent, String billType) {
             this(kind, layout, module, code, name, javaPackage, codeField, nameField, parentField, front, java, vo,
                     metadata, ddl, moduleCode, appCategory, orgType, menuParent, billType,
                     new PcOptions(FunctionType.BUSINESS, "", ""));
@@ -542,14 +548,16 @@ public final class BmfLcdpPlan {
                 }
                 Settings reference = new Settings(Kind.REFERENCE, settings.pc.archiveReference, settings.module(),
                         settings.code() + "_REF", settings.name() + "参照", settings.javaPackage() + ".refer",
-                        settings.codeField(), settings.nameField(), settings.parentField(), settings.front(), settings.java(),
+                        settings.codeField(), settings.nameField(), settings.parentField(), settings.front(),
+                        settings.java(),
                         false, false, false, "", "", "", "", "");
                 plan.archiveReference = prepare(snapshot, reference, dialect, legacyRuntime);
                 plan.files.putAll(plan.archiveReference.files);
             }
         }
         if (settings.vo()) {
-            BmfCanvasCodeGeneration.javaFiles(model).forEach((path, source) -> plan.files.put("src/public/" + path, source));
+            BmfCanvasCodeGeneration.javaFiles(model).forEach((path, source) -> plan.files.put("src/public/" + path,
+                    source));
         }
         if (settings.metadata()) {
             plan.files.put("METADATA/" + settings.code() + ".bmf", snapshot);

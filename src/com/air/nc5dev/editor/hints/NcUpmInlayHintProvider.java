@@ -186,10 +186,9 @@ public class NcUpmInlayHintProvider implements InlayHintsProvider<NoSettings> {
                 // 两次都解析不到才跳过，避免点击没反应或报错
                 continue;
             }
-            String name = fileName(path);
             // row / column 都是 0-based，ProjectUtil.openFile 内部直接 new LogicalPosition，不要 +1
             targets.add(new NcTargetChooser.Target(file, vo.getRow(), vo.getColumn()
-                    , name == null ? path : name, detail(vo)));
+                    , file.getPresentableUrl(), detail(vo)));
         }
         return targets;
     }

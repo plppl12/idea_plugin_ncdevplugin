@@ -1,7 +1,11 @@
 package com.air.nc5dev.editor.bpf;
 
+import com.air.nc5dev.editor.bpf.model.BpfDocument;
+import com.air.nc5dev.editor.bpf.model.BpfNodeKind;
+import com.air.nc5dev.editor.bpf.model.BpfRelationKind;
 import org.dom4j.Element;
 
+import java.awt.Point;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -13,7 +17,7 @@ import java.util.Set;
 /** Exercises document duplication without writing any source metadata. */
 public final class BpfCopyTest {
     private static final Set<String> LINKS = Set.of("componentID", "opItfID", "ownerElementID",
-            "operationID", "source", "target", "realsource", "realtarget", "refId");
+            "operationID", "source", "target", "realsource", "realtarget", "refId", "realBusiOpid");
 
     public static void main(String[] args) throws Exception {
         verifyCopy("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n"
@@ -32,6 +36,38 @@ public final class BpfCopyTest {
             verifyCopy(new BpfXmlSupport.Image(Files.readAllBytes(Path.of(path)), StandardCharsets.UTF_8).text);
         }
         System.out.println("PASS BPF copy renews local IDs and preserves topology, external links and source");
+        verifyDiagramTools();
+        System.out.println("PASS BPF diagram tools store activities, notes, relationships, methods and implementations");
+    }
+
+    private static void verifyDiagramTools() {
+        var document = new BpfDocument(BpfXmlSupport.parse("<component id=\"sample\"/>"), null);
+        var point = new Point(20, 30);
+        var activity = document.addDiagramNode(BpfNodeKind.ACTIVITY, "Review", point);
+        var note = document.addDiagramNode(BpfNodeKind.NOTE, "Optional step", point);
+        var business = document.addBusiOperation("check", "Check", point);
+        var owner = document.addOpInterface("review", "Review", point);
+        var method = document.addOperation(owner, "submit");
+        document.addParameter(method, "bill");
+        var implementation = document.addImplementation(owner, "example.ReviewService");
+        var composition = document.connect(BpfRelationKind.COMPOSITION, activity, business);
+        document.connect(BpfRelationKind.NOTE, note, activity);
+        document.connect(BpfRelationKind.DEPENDENCY, business, owner);
+        document.connect(BpfRelationKind.ASSOCIATION, owner, business);
+        document.connect(BpfRelationKind.IMPLEMENTATION, business, owner);
+        check(document.connections().size() == 5);
+        var xml = BpfXmlSupport.parse(document.currentXml());
+        var reopened = new BpfDocument(xml, null);
+        check(reopened.diagramNodes().size() == 4);
+        check(reopened.opInterfaces().get(0).operations().get(0).parameters().size() == 1);
+        check(reopened.opInterfaces().get(0).implementations().get(0).attr("fullClassName").equals("example.ReviewService"));
+        verifyCopy(document.currentXml());
+        check(document.remove(composition, false));
+        check(activity.element().element("refBusiOperationlist").elements().isEmpty());
+        check(document.remove(implementation, false));
+        check(owner.implementations().isEmpty());
+        check(document.remove(note, true));
+        check(document.connections().size() == 3);
     }
 
     private static void verifyCopy(String original) {

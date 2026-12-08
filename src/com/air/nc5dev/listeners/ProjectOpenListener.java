@@ -2,6 +2,7 @@ package com.air.nc5dev.listeners;
 
 import com.air.nc5dev.acion.ExportChangeCodeFilesAction;
 import com.air.nc5dev.acion.HelpMeAction;
+import com.air.nc5dev.acion.OpenIntefaceInNCHOMEUpmFileAction;
 import com.air.nc5dev.component.SubscribeEventAutoCopyNccClientFilesComponent;
 import com.air.nc5dev.nccrequstsearch.RequestMappingItemProvider;
 import com.air.nc5dev.service.ui.IMeassgeConsole;
@@ -42,7 +43,7 @@ public class ProjectOpenListener implements StartupActivity.DumbAware {
     public void runActivity(@NotNull Project project) {
         ProjectUtil.setProject(project);
         ProjectNCConfigUtil.initConfigFile(project);
-        com.air.nc5dev.acion.OpenIntefaceInNCHOMEUpmFileAction.scanOnProjectOpen(project);
+        OpenIntefaceInNCHOMEUpmFileAction.scanOnProjectOpen(project);
         ProjectUtil.notifyAndHide("(15秒后自动消失)欢迎使用IDEA-NC插件,有关插件使用信息,您可以参考 NC 开发插件配置" +
                         " 菜单里的 关于我(https://gitee.com/yhlx/idea_plugin_nc5devplugin    QQ209308343)." +
                         "\n当前项目配置的NCHOME路径:" + ProjectNCConfigUtil.getNCHomePath(), project
