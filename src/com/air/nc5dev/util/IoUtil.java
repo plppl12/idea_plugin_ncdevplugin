@@ -39,6 +39,55 @@ import java.util.zip.ZipOutputStream;
  * IO tool
  */
 public final class IoUtil extends cn.hutool.core.io.IoUtil {
+    /**
+     * 大目录扫描时的进度指示器，只对设置它的那个线程有效（用 ThreadLocal 避免影响其他地方的文件扫描）。 <br>
+     * NC HOME 下面动辄几万个 jar，扫描非常耗时，扫描过程中必须能刷新进度、响应取消。
+     */
+    private static final ThreadLocal<com.intellij.openapi.progress.ProgressIndicator> SCAN_PROGRESS
+            = new ThreadLocal<>();
+    /**
+     * 刷新进度文本的最小间隔，避免每扫描一个文件夹就刷一次界面反而变慢
+     */
+    private static final long SCAN_PROGRESS_INTERVAL_MS = 120L;
+    private static volatile long lastScanProgressTime = 0L;
+
+    /**
+     * 设置当前线程的文件扫描进度指示器，传 null 表示清除。
+     *
+     * @param indicator 进度指示器
+     */
+    public static void setScanProgress(@org.jetbrains.annotations.Nullable
+                                               com.intellij.openapi.progress.ProgressIndicator indicator) {
+        if (indicator == null) {
+            SCAN_PROGRESS.remove();
+        } else {
+            SCAN_PROGRESS.set(indicator);
+        }
+    }
+
+    /**
+     * 文件扫描过程中调用：响应取消 + 顺带刷新当前扫描的目录。
+     *
+     * @param dir 当前正在扫描的目录
+     */
+    public static void scanProgressTick(File dir) {
+        com.intellij.openapi.progress.ProgressIndicator indicator = SCAN_PROGRESS.get();
+        if (indicator == null) {
+            return;
+        }
+
+        if (indicator.isCanceled()) {
+            throw new com.intellij.openapi.progress.ProcessCanceledException();
+        }
+
+        long now = System.currentTimeMillis();
+        if (now - lastScanProgressTime < SCAN_PROGRESS_INTERVAL_MS) {
+            return;
+        }
+        lastScanProgressTime = now;
+        indicator.setText2(dir == null ? "" : dir.getPath());
+    }
+
     public static void tryOpenFileExpolor(File f) {
         if (f.isFile()) {
             try {
@@ -679,6 +728,8 @@ public final class IoUtil extends cn.hutool.core.io.IoUtil {
     }
 
     public static List<File> getAllFiles(File dir, boolean hasChiled, Function<File, Boolean> dirFilter) {
+        scanProgressTick(dir);
+
         File[] fs = dir.listFiles();
 
         ArrayList<File> ar = new ArrayList<File>(null == fs ? 1 : fs.length);
@@ -693,6 +744,8 @@ public final class IoUtil extends cn.hutool.core.io.IoUtil {
                     ar.addAll(getAllFiles(f, hasChiled, dirFilter));
                 }
             }
+        } catch (com.intellij.openapi.progress.ProcessCanceledException pce) {
+            throw pce;
         } catch (Exception e) {
         }
 
@@ -990,6 +1043,8 @@ public final class IoUtil extends cn.hutool.core.io.IoUtil {
      * @return
      */
     public static List<File> getAllFiles(File dir, boolean hasChiled) {
+        scanProgressTick(dir);
+
         File[] fs = dir.listFiles();
 
         ArrayList<File> ar = new ArrayList<File>(null == fs ? 1 : fs.length);
@@ -1004,6 +1059,8 @@ public final class IoUtil extends cn.hutool.core.io.IoUtil {
                     ar.addAll(getAllFiles(f, hasChiled));
                 }
             }
+        } catch (com.intellij.openapi.progress.ProcessCanceledException pce) {
+            throw pce;
         } catch (Exception e) {
         }
 
@@ -1457,6 +1514,67 @@ public final class IoUtil extends cn.hutool.core.io.IoUtil {
         //修改文件内容
         FileUtil.move(tempJar, jarfile, true);
         //重新打包jar
+    }
+
+    /**
+     * 遍历jar里所有指定后缀的文本文件，用 transform 转换其内容后重新打包回原jar。
+     *
+     * @param jarfile   要处理的 jar 文件
+     * @param ends      需要转换的条目后缀，例如 .java / .js
+     * @param transform 文本内容转换函数，入参原文，返回新文本
+     */
+    public static void transformTextInJar(File jarfile, ArrayList<String> ends
+            , Function<String, String> transform) throws IOException {
+        if (jarfile == null || !jarfile.isFile() || CollUtil.isEmpty(ends) || transform == null) {
+            return;
+        }
+
+        File tempDir = new File(System.getProperty("java.io.tmpdir")
+                , jarfile.getName().substring(0, jarfile.getName().lastIndexOf('.')) + "_tmp");
+        File tempJar = new File(tempDir, jarfile.getName());
+        IoUtil.deleteFileAll(tempDir);
+        tempDir.mkdirs();
+
+        JarFile in = new JarFile(jarfile);
+        JarOutputStream out = new JarOutputStream(new FileOutputStream(tempJar));
+        out.setComment("power by air QQ:209308343@qq.com 微信:yongyourj 插件地址:https://gitee" +
+                ".com/yhlx/idea_plugin_nc5devplugin");
+        try {
+            Enumeration<JarEntry> es = in.entries();
+            while (es.hasMoreElements()) {
+                JarEntry e = es.nextElement();
+                ZipEntry ze = new ZipEntry(e.getName());
+                ze.setTime(e.getTime());
+                ze.setComment(e.getComment());
+                out.putNextEntry(ze);
+
+                if (e.isDirectory()) {
+                    continue;
+                }
+
+                boolean needTransform = false;
+                for (String end : ends) {
+                    if (e.getName().toLowerCase().endsWith(end)) {
+                        needTransform = true;
+                        break;
+                    }
+                }
+
+                if (needTransform) {
+                    // 按条目内容自动识别编码（前端 UTF-8 / 后端 GBK），转换后按原编码写回，避免乱码。
+                    SourceEncodingUtil.Text origin = SourceEncodingUtil.decode(IoUtil.readBytes(in.getInputStream(e)));
+                    String now = transform.apply(origin.text());
+                    out.write(SourceEncodingUtil.encode(origin, now));
+                } else {
+                    out.write(IoUtil.readBytes(in.getInputStream(e)));
+                }
+            }
+        } finally {
+            IoUtil.close(out);
+            IoUtil.close(in);
+        }
+
+        FileUtil.move(tempJar, jarfile, true);
     }
 
     /**

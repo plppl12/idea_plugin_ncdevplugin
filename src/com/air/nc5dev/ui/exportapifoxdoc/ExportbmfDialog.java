@@ -39,7 +39,6 @@ import org.jetbrains.annotations.Nullable;
 import javax.swing.DefaultComboBoxModel;
 import javax.swing.JButton;
 import javax.swing.JComponent;
-import javax.swing.JFileChooser;
 import javax.swing.JScrollPane;
 import javax.swing.table.DefaultTableModel;
 import java.awt.event.ActionEvent;
@@ -275,18 +274,12 @@ public class ExportbmfDialog extends DialogWrapper {
             outDir.mkdirs();
         }
 
-        JFileChooser fileChooser = new JFileChooser();
-        fileChooser.setDialogType(JFileChooser.SAVE_DIALOG);
-        fileChooser.setCurrentDirectory(outDir);
-        fileChooser.setFileSelectionMode(JFileChooser.DIRECTORIES_ONLY);
-        fileChooser.setDialogTitle("选择保存路径(选择文件夹):");
-        int flag = fileChooser.showSaveDialog(null);
-        if (flag == JFileChooser.APPROVE_OPTION
-                && fileChooser.getSelectedFile() != null) {
-            outDir = fileChooser.getSelectedFile();
-        } else {
-            outDir = null;
+        java.nio.file.Path chosen = com.air.nc5dev.util.FilePickUtil.chooseDirectory(getContentPane(),
+                "选择保存路径(选择文件夹):", outDir);
+        if (chosen == null) {
+            return;
         }
+        outDir = chosen.toFile();
 
         if (outDir == null) {
             return;

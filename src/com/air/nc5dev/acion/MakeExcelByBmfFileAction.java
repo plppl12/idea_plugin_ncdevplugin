@@ -1,7 +1,7 @@
 package com.air.nc5dev.acion;
 
 import com.air.nc5dev.acion.base.AbstractIdeaAction;
-import com.air.nc5dev.util.CollUtil;
+import com.air.nc5dev.util.FilePickUtil;
 import com.air.nc5dev.util.IoUtil;
 import com.air.nc5dev.util.idea.LogUtil;
 import com.air.nc5dev.util.ncutils.BmfTableInfo2ExcelUtil;
@@ -11,7 +11,6 @@ import com.intellij.openapi.progress.ProgressManager;
 import com.intellij.openapi.progress.Task;
 import org.jetbrains.annotations.NotNull;
 
-import javax.swing.JFileChooser;
 import java.io.File;
 
 /**
@@ -34,37 +33,24 @@ public class MakeExcelByBmfFileAction extends AbstractIdeaAction {
         if (path == null) {
             path = e.getProject().getBasePath();
         }
-        JFileChooser fileChooser = new JFileChooser(path);
-        fileChooser.setDialogTitle("选择BMF文件(可多选):");
-        fileChooser.setFileSelectionMode(JFileChooser.FILES_ONLY);
-        fileChooser.setMultiSelectionEnabled(true);
-        // 右键是对某个 bmf 文件点击时，选择框默认定位并选中它。
-        // Preselect the right-clicked bmf file when invoked from the Project tree.
-        preselectInvokedBmf(fileChooser, e);
-        int flag = fileChooser.showOpenDialog(null);
-        if (flag != JFileChooser.APPROVE_OPTION) {
+        java.util.List<java.nio.file.Path> picked = FilePickUtil.chooseFiles(null, "选择BMF文件(可多选):",
+                new File(path), "BMF 元数据文件",
+                // 右键是对某个 bmf 文件点击时，选择框默认定位并选中它。
+                // Preselect the right-clicked bmf file when invoked from the Project tree.
+                chooser -> preselectInvokedBmf(chooser, e), "bmf");
+        if (picked.isEmpty()) {
             return;
         }
 
-        File[] fs = fileChooser.getSelectedFiles();
-
-        if (CollUtil.isEmpty(fs)) {
-            return;
-        }
-
+        File[] fs = picked.stream().map(java.nio.file.Path::toFile).toArray(File[]::new);
         path = (fs[0].isDirectory() ? fs[0] : fs[0].getParentFile()).getPath();
 
-        //选择保存位置
+        //选择保存位置：默认同目录下 xls 文件夹，用户可在保存框里改写路径或文件名。
         File outDir = new File(fs[0].isDirectory() ? fs[0] : fs[0].getParentFile(), "xls");
-        fileChooser = new JFileChooser();
-        fileChooser.setDialogType(JFileChooser.SAVE_DIALOG);
-        fileChooser.setCurrentDirectory(outDir.getParentFile());
-        fileChooser.setSelectedFile(outDir);
-        fileChooser.setDialogTitle("选择保存路径(选择文件夹或者具体的xls文件):");
-        fileChooser.showDialog(null, null);
-        if (flag != JFileChooser.APPROVE_OPTION
-                && fileChooser.getSelectedFile() != null) {
-            outDir = fileChooser.getSelectedFile();
+        java.nio.file.Path chosen = FilePickUtil.chooseSaveFile(null, "选择保存路径(选择文件夹或者具体的xls文件):",
+                outDir, null);
+        if (chosen != null) {
+            outDir = chosen.toFile();
         }
 
         try {

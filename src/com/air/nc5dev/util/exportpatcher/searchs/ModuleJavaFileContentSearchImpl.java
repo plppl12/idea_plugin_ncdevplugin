@@ -400,7 +400,8 @@ public abstract class ModuleJavaFileContentSearchImpl extends AbstractContentSea
                 path = path + File.separatorChar + packgePath;
             }
 
-            if (configVO.hasSource && StringUtil.notEmpty(javaFullName)) {
+            if (configVO.hasSource && StringUtil.notEmpty(javaFullName)
+                    && contentVO.isExportSourceOf(ncType)) {
                 //复制源码
                 copyFile(new File(sourcePackge, javaFullName.endsWith(".java")
                                 ? javaFullName : javaFullName + ".java")
@@ -525,7 +526,7 @@ public abstract class ModuleJavaFileContentSearchImpl extends AbstractContentSea
                 path = path + File.separatorChar + packgePath;
             }
 
-            if (configVO.hasSource) {
+            if (configVO.hasSource && contentVO.isExportSourceOf(ncType)) {
                 //复制源码
                 contentVO.addOutFiles(
                         new FileContentVO()

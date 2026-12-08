@@ -3,8 +3,6 @@ package com.air.nc5dev.ui.listener;
 import com.air.nc5dev.ui.ResetNCUserPassWordPanel;
 import com.air.nc5dev.util.ProjectNCConfigUtil;
 
-import javax.swing.JFileChooser;
-import javax.swing.filechooser.FileFilter;
 import java.awt.event.ActionEvent;
 import java.awt.event.ActionListener;
 import java.io.File;
@@ -28,32 +26,14 @@ public class Nc5xSelectRootXmlPathListener implements ActionListener {
 
     @Override
     public void actionPerformed(ActionEvent e) {
-        File file = null;
-        JFileChooser fileChooser = new JFileChooser(ProjectNCConfigUtil.getNCHomePath() + File.separatorChar + "ierp");
-        fileChooser.setFileSelectionMode(JFileChooser.FILES_ONLY);
-        fileChooser.setFileFilter(new FileFilter() {
-            @Override
-            public boolean accept(File f) {
-                return f.isDirectory() || f.getName().toLowerCase().trim().endsWith(".xml");
-            }
-
-            @Override
-            public String getDescription() {
-                return "*.xml";
-            }
-        });
-        fileChooser.setDialogTitle("请选择xml文件:");
-        int flag = fileChooser.showOpenDialog(null);
-        if (flag == JFileChooser.APPROVE_OPTION
-                && fileChooser.getSelectedFile() != null) {
-            file = fileChooser.getSelectedFile();
-        }
-
-        if (file == null || !file.isFile()) {
+        // 统一文件选择框：xml 过滤、NC HOME/ierp 起始目录。 <br>
+        java.nio.file.Path picked = com.air.nc5dev.util.FilePickUtil.chooseFile(null, "请选择xml文件:",
+                new File(ProjectNCConfigUtil.getNCHomePath() + File.separatorChar + "ierp"), "*.xml", "xml");
+        if (picked == null || !java.nio.file.Files.isRegularFile(picked)) {
             return;
         }
 
-        panel.textField_nc5x_xmlpath.setText(file.getAbsolutePath());
+        panel.textField_nc5x_xmlpath.setText(picked.toAbsolutePath().toString());
 
         panel.reloadNc5RootXml();
     }

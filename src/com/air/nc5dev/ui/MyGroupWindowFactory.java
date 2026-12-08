@@ -4,6 +4,7 @@ import com.air.nc5dev.ui.actionurlsearch.NCCActionURLSearchWindowFactory;
 import com.air.nc5dev.ui.logtail.LogTailWindowFactory;
 import com.air.nc5dev.ui.nccjsondecode.NCCJsonDecodeWindowFactory;
 import com.air.nc5dev.ui.searchdatabasefull.SearchFullDataBaseWindowFactory;
+import com.air.nc5dev.ui.testopenapi.NccOpenApiWindowFactory;
 import com.air.nc5dev.util.idea.ProjectUtil;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.wm.ToolWindow;
@@ -23,6 +24,9 @@ public class MyGroupWindowFactory extends ToolWindowFactory {
         new NCCActionURLSearchWindowFactory().createToolWindowContent(project, toolWindow);
 
         new NCCJsonDecodeWindowFactory().createToolWindowContent(project, toolWindow);
+
+        // NCC OpenAPI 测试：与弹框入口共用同一套界面，工具窗口里也能直接调试接口。
+        new NccOpenApiWindowFactory().createToolWindowContent(project, toolWindow);
 
         new ToolWindowFactory().createToolWindowContent(project, toolWindow);
 

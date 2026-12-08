@@ -1,5 +1,6 @@
 package com.air.nc5dev.util;
 
+import com.air.nc5dev.util.template.CodeTemplates;
 import cn.hutool.core.util.StrUtil;
 import com.air.nc5dev.enums.NcVersionEnum;
 import com.air.nc5dev.util.exportpatcher.searchs.AbstractContentSearchImpl;
@@ -24,6 +25,7 @@ import com.intellij.execution.configurations.RunConfiguration;
 import com.intellij.execution.impl.RunManagerImpl;
 import com.intellij.ide.SaveAndSyncHandler;
 import com.intellij.openapi.application.ApplicationManager;
+import com.intellij.openapi.application.ModalityState;
 import com.intellij.openapi.fileEditor.FileDocumentManager;
 import com.intellij.openapi.module.ModifiableModuleModel;
 import com.intellij.openapi.module.Module;
@@ -42,7 +44,10 @@ import com.intellij.openapi.roots.ui.configuration.ModuleEditor;
 import com.intellij.openapi.roots.ui.configuration.ModulesConfigurator;
 import com.intellij.openapi.roots.ui.configuration.ProjectStructureConfigurable;
 import com.intellij.openapi.ui.Messages;
-import com.intellij.openapi.util.Computable;
+import com.intellij.openapi.progress.ProcessCanceledException;
+import com.intellij.openapi.progress.ProgressIndicator;
+import com.intellij.openapi.progress.ProgressManager;
+import com.intellij.openapi.progress.Task;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.openapi.vfs.VirtualFileManager;
 import org.jetbrains.annotations.NotNull;
@@ -85,9 +90,13 @@ public class IdeaProjectGenerateUtil {
 
         Module[] modules = IdeaProjectGenerateUtil.getProjectModules(project1);
         for (Module module : modules) {
-            generateSrcDir(module);
+            // 只建目录和配置文件；部署放到循环外统一做一次，
+            // 否则 n 个模块会把所有模块重复部署 n 遍（老代码就是这么写的，项目打开时会明显卡）
+            generateSrcDirStructure(module);
             generatePatherConfigFile(module);
         }
+
+        copyProjectMetaInfFiles2NCHomeModules(project1);
     }
 
     /**
@@ -129,6 +138,17 @@ public class IdeaProjectGenerateUtil {
      * @Param [module]
      */
     public static void generateSrcDir(@NotNull Module module) {
+        generateSrcDirStructure(module);
+        copyProjectMetaInfFiles2NCHomeModules();
+    }
+
+    /**
+     * 只生成 模块的标准目录结构和 module.xml，<b>不</b>部署到 NC HOME。 <br>
+     * 拆出来是为了进度框里可以自己控制「建目录」和「部署到 HOME」两个阶段的顺序，避免重复部署。
+     *
+     * @param module 模块
+     */
+    public static void generateSrcDirStructure(@NotNull Module module) {
         if (!ProjectNCConfigUtil.hasSetNCHOME(module.getProject())) {
             return;
         }
@@ -161,8 +181,8 @@ public class IdeaProjectGenerateUtil {
             try {
                 PrintWriter out = new PrintWriter(new FileOutputStream(umpFile));
                 out.print(
-                        StrUtil.replace(ProjectUtil.getResourceTemplatesUtf8Txt("module.xml")
-                                , "${moduleName}", module.getName())
+                        CodeTemplates.render("idea/project/module.xml", java.util.Map.of(
+                                "moduleName", CodeTemplates.xml(module.getName())))
                 );
                 out.flush();
                 out.close();
@@ -170,9 +190,6 @@ public class IdeaProjectGenerateUtil {
                 e.printStackTrace();
             }
         }
-
-        copyProjectMetaInfFiles2NCHomeModules();
-
     }
 
     /**
@@ -196,10 +213,8 @@ public class IdeaProjectGenerateUtil {
         if (!outFile.exists()) {
             try {
                 PrintWriter out = new PrintWriter(outFile, "UTF-8");
-                String txt = ProjectUtil.getResourceTemplatesUtf8Txt("patcherconfig.properties");
-                txt = StrUtil.replace(txt, "${moduleName}", module.getName());
-                txt = StrUtil.replace(txt, "${modulePath}", homeDir.getPath());
-                out.print(txt);
+                out.print(CodeTemplates.render("patcher/config/patcherconfig.properties", java.util.Map.of(
+                        "moduleName", module.getName(), "modulePath", homeDir.getPath())));
                 out.flush();
                 out.close();
             } catch (Exception e) {
@@ -229,6 +244,233 @@ public class IdeaProjectGenerateUtil {
         }
 
         return null;
+    }
+
+    /**
+     * 重新配置模块结构（带进度条，不卡界面）。 <br>
+     * 每个模块做三件事：生成标准目录和配置文件 → 部署到 NC HOME → 配置依赖库和源码文件夹。 <br>
+     * 前两件是磁盘操作放后台线程，最后一件必须在 EDT 上做。
+     *
+     * @param theProject 项目
+     * @param onlyModule 只配置这个模块；传 null 表示配置项目里的所有模块
+     */
+    public static void reConfigModuleStructures(@Nullable Project theProject, @Nullable Module onlyModule) {
+        Project project = null == theProject ? ProjectUtil.getDefaultProject() : theProject;
+
+        if (project == null || project.isDisposed()) {
+            return;
+        }
+
+        if (!checkNCHomeSetPass()) {
+            return;
+        }
+
+        final List<Module> targets = new ArrayList<>();
+        if (onlyModule != null) {
+            targets.add(onlyModule);
+        } else {
+            for (Module module : getProjectModules(project)) {
+                targets.add(module);
+            }
+        }
+
+        if (targets.isEmpty()) {
+            LogUtil.infoAndHide("项目里没有找到模块，无法重新配置。");
+            return;
+        }
+
+        final String title = onlyModule == null ? "重新配置整个项目NC结构"
+                : "重新配置模块结构（只针对：" + onlyModule.getName() + "）";
+
+        ProgressManager.getInstance().run(new Task.Modal(project, title, true) {
+            @Override
+            public void run(@NotNull ProgressIndicator indicator) {
+                indicator.setIndeterminate(false);
+                indicator.setFraction(0D);
+
+                reConfigModuleStructuresInBackground(project, targets, indicator);
+            }
+
+            @Override
+            public void onSuccess() {
+                LogUtil.infoAndHide(title + " 完成。");
+            }
+
+            @Override
+            public void onCancel() {
+                LogUtil.infoAndHide(title + " 已取消。");
+            }
+        });
+    }
+
+    /**
+     * 重新配置模块结构的真正实现
+     *
+     * @param project   项目
+     * @param targets   要配置的模块
+     * @param indicator 进度条
+     */
+    private static void reConfigModuleStructuresInBackground(@NotNull Project project, @NotNull List<Module> targets,
+                                                            @NotNull ProgressIndicator indicator) {
+        try {
+            final int totalWork = Math.max(1, targets.size() * 3);
+            int step = 0;
+
+            indicator.setText("准备模块信息...");
+            indicator.setFraction(0D);
+
+            // 导出上下文只构建一次，避免每个模块都重新扫一遍项目
+            ExportContentVO contentVO = new ExportContentVO();
+            contentVO.setProject(project);
+            AbstractContentSearchImpl.initModules(contentVO);
+            contentVO.initSelectModules();
+
+            // 1. 目录结构 + module.xml / patcherconfig.properties
+            for (Module module : targets) {
+                checkCanceled(indicator);
+                indicator.setText("生成模块目录：" + module.getName());
+                indicator.setFraction((double) step / totalWork);
+                ++step;
+
+                generateSrcDirStructure(module);
+                generatePatherConfigFile(module);
+            }
+
+            // 2. 部署 META-INF / NCC 客户端配置到 NC HOME
+            for (Module module : targets) {
+                checkCanceled(indicator);
+                indicator.setText("部署模块配置到 NC HOME：" + module.getName());
+                indicator.setFraction((double) step / totalWork);
+                ++step;
+
+                copyProjectMetaInfFiles2NCHomeModules(contentVO, module);
+            }
+
+            // 3. 依赖库 + 源码文件夹（必须回 EDT）
+            for (Module module : targets) {
+                checkCanceled(indicator);
+                indicator.setText("配置模块依赖和源码结构：" + module.getName());
+                indicator.setFraction((double) step / totalWork);
+                ++step;
+
+                ApplicationManager.getApplication().invokeAndWait(() -> {
+                    ApplicationLibraryUtil.addLibs2Module(module);
+                    // 设置模块 源文件结构 ModulesStructureConfigurable
+                    setModuleStructureConfigurable(module);
+                }, ModalityState.any());
+            }
+
+            indicator.setText("重新配置模块结构 完成");
+            indicator.setFraction(1D);
+        } catch (ProcessCanceledException pce) {
+            throw pce;
+        } catch (Exception e) {
+            e.printStackTrace();
+            LogUtil.error("重新配置模块结构失败:" + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * 生成默认 NC 运行配置（带进度条，界面不卡死） <br>
+     * 1. 给每个模块生成标准目录结构 + module.xml + patcherconfig.properties <br>
+     * 2. 把每个模块的 META-INF、NCC 客户端配置部署到 NC HOME <br>
+     * 3. 回 EDT 创建/更新 服务端 + 客户端 两个运行配置 <br>
+     *
+     * @param theProject 项目，null 时取默认项目
+     */
+    public static void generateRunMenuWithProgress(@Nullable Project theProject) {
+        Project project = null == theProject ? ProjectUtil.getDefaultProject() : theProject;
+
+        if (project == null || project.isDisposed()) {
+            return;
+        }
+
+        if (!checkNCHomeSetPass()) {
+            return;
+        }
+
+        final Project targetProject = project;
+
+        // 建目录、写 xml、复制文件到 NC HOME 都是磁盘操作，放后台线程做，EDT 只负责最后创建运行配置
+        ProgressManager.getInstance().run(new Task.Modal(project, "生成默认 NC 运行配置", true) {
+            @Override
+            public void run(@NotNull ProgressIndicator indicator) {
+                indicator.setIndeterminate(false);
+                indicator.setFraction(0D);
+
+                generateRunConfigInBackground(targetProject, indicator);
+            }
+
+            @Override
+            public void onSuccess() {
+                LogUtil.info("生成运行配置 操作成功完成");
+            }
+
+            @Override
+            public void onCancel() {
+                LogUtil.infoAndHide("生成运行配置 已取消。");
+            }
+        });
+    }
+
+    /**
+     * 生成默认 NC 运行配置的真正实现
+     *
+     * @param project   项目
+     * @param indicator 进度条
+     */
+    private static void generateRunConfigInBackground(@NotNull Project project, @NotNull ProgressIndicator indicator) {
+        try {
+            Module[] modules = IdeaProjectGenerateUtil.getProjectModules(project);
+            final int totalWork = Math.max(1, modules.length * 2 + 1);
+
+            indicator.setText("准备模块信息...");
+            indicator.setFraction(0D);
+
+            // 导出上下文只构建一次。原来每个模块都会重新构建一次并重新部署所有模块，模块多时会成倍放大耗时
+            ExportContentVO contentVO = new ExportContentVO();
+            contentVO.setProject(project);
+            AbstractContentSearchImpl.initModules(contentVO);
+            contentVO.initSelectModules();
+
+            int step = 0;
+
+            // 1. 目录结构 + 配置文件
+            for (Module module : modules) {
+                checkCanceled(indicator);
+                indicator.setText("生成模块目录：" + module.getName());
+                indicator.setFraction((double) step / totalWork);
+                ++step;
+
+                generateSrcDirStructure(module);
+                generatePatherConfigFile(module);
+            }
+
+            // 2. 部署到 NC HOME
+            for (Module module : modules) {
+                checkCanceled(indicator);
+                indicator.setText("部署模块配置到 NC HOME：" + module.getName());
+                indicator.setFraction((double) step / totalWork);
+                ++step;
+
+                copyProjectMetaInfFiles2NCHomeModules(contentVO, module);
+            }
+
+            // 3. 运行配置必须在 EDT 上创建
+            checkCanceled(indicator);
+            indicator.setText("生成运行配置...");
+            indicator.setFraction((double) step / totalWork);
+
+            ApplicationManager.getApplication().invokeAndWait(() -> generateRunMenu(project), ModalityState.any());
+
+            indicator.setText("生成默认 NC 运行配置 完成");
+            indicator.setFraction(1D);
+        } catch (ProcessCanceledException pce) {
+            throw pce;
+        } catch (Exception e) {
+            e.printStackTrace();
+            LogUtil.error("生成运行配置失败:" + e.getMessage(), e);
+        }
     }
 
     /**
@@ -412,156 +654,267 @@ public class IdeaProjectGenerateUtil {
     }
 
     public static void updateApplicationNCLibrarys(@Nullable Project theProject) {
-        updateApplicationNCLibrarys0(theProject);
-    }
+        Project project = null == theProject ? ProjectUtil.getDefaultProject() : theProject;
 
-    /**
-     * 更新用户配置的 项目的NC 路径更新 NC的库依赖
-     */
-    public static void updateApplicationNCLibrarys0(@Nullable Project theProject) {
+        if (project == null || project.isDisposed()) {
+            return;
+        }
+
         if (!checkNCHomeSetPass()) {
             return;
         }
 
-        Project project = null == theProject ? ProjectUtil.getDefaultProject() : theProject;
+        File ncHome = new File(ProjectNCConfigUtil.getNCHomePath(project));
 
-        File ncHome = new File(ProjectNCConfigUtil.getNCHomePath());
-
-        if (!ncHome.exists() && !ncHome.isDirectory()) {
+        if (!ncHome.exists() || !ncHome.isDirectory()) {
             Messages.showInfoMessage("NC HOME不正确，请在 Tools 菜单下 配置NC HOME 菜单进行配置！", "警告");
+            return;
         }
-        ArrayList<LibraryEx> LibraryExList = new ArrayList<>();
-        Boolean finalsh = ApplicationManager.getApplication().runWriteAction(new Computable<Boolean>() {
+
+        final Project targetProject = project;
+        final File targetNcHome = ncHome;
+
+        // NCHOME 下面动辄几万个 jar，扫描 + 建库都很耗时。
+        // 原来整段逻辑都跑在 EDT 的单个 write action 里，所以没有进度、界面还会卡死。
+        // 现在：扫描和建库都放后台线程，带进度条、可取消；只有真正改项目模型时才回 EDT 执行写操作。
+        ProgressManager.getInstance().run(new Task.Modal(project, "更新 NC 库依赖", true) {
             @Override
-            public Boolean compute() {
+            public void run(@NotNull ProgressIndicator indicator) {
+                indicator.setIndeterminate(false);
+                indicator.setFraction(0D);
+
+                updateApplicationNCLibrarysInBackground(targetProject, targetNcHome, indicator);
+            }
+
+            @Override
+            public void onSuccess() {
+                LogUtil.infoAndHide("更新 NC 库依赖 完成。");
+            }
+
+            @Override
+            public void onCancel() {
+                LogUtil.infoAndHide("更新 NC 库依赖 已取消。");
+            }
+        });
+    }
+
+    /**
+     * 扫描一种依赖库需要的文件
+     */
+    private interface JarScan {
+        ArrayList<File> scan(File ncHome);
+    }
+
+    /**
+     * 一个依赖库的扫描定义
+     */
+    private static final class NcLibraryScan {
+        /**
+         * 依赖库名称
+         */
+        private final String libraryName;
+        /**
+         * 扫不到任何文件时是否跳过创建这个库
+         */
+        private final boolean skipWhenEmpty;
+        /**
+         * 怎么扫
+         */
+        private final JarScan jarScan;
+        /**
+         * 扫描结果
+         */
+        private ArrayList<File> files;
+
+        private NcLibraryScan(String libraryName, boolean skipWhenEmpty, JarScan jarScan) {
+            this.libraryName = libraryName;
+            this.skipWhenEmpty = skipWhenEmpty;
+            this.jarScan = jarScan;
+        }
+    }
+
+    /**
+     * 更新 NC 库依赖的真正实现，耗时操作全部在这个后台线程里做 <br>
+     * 1. 扫描 NCHOME 得到每种库需要引用的文件（最耗时） <br>
+     * 2. 回 EDT 创建/更新 Library <br>
+     * 3. 回 EDT 写模块依赖 <br>
+     *
+     * @param project   项目
+     * @param ncHome    NC HOME
+     * @param indicator 进度条
+     */
+    private static void updateApplicationNCLibrarysInBackground(@NotNull Project project, @NotNull File ncHome,
+                                                               @NotNull ProgressIndicator indicator) {
+        try {
+            ArrayList<LibraryEx> libraries = new ArrayList<>();
+            // 是否为行业版
+            boolean hyVersion = true; // ProjectNCConfigUtil.isHyVersion(project);
+            boolean u8Cloud = NcVersionEnum.U8Cloud.equals(ProjectNCConfigUtil.getNCVersion());
+
+            // 1. 先把需要扫描的库全部列出来，方便算总进度
+            ArrayList<NcLibraryScan> scans = new ArrayList<>();
+            scans.add(new NcLibraryScan(ProjectNCConfigUtil.LIB_Ant_Library
+                    , false, IoUtil::serachAllNcAntJars));
+            scans.add(new NcLibraryScan(ProjectNCConfigUtil.LIB_Product_Common_Library
+                    , false, IoUtil::serachProduct_Common_LibraryJars));
+            scans.add(new NcLibraryScan(ProjectNCConfigUtil.LIB_Middleware_Library
+                    , false, IoUtil::serachMiddleware_LibraryJars));
+            scans.add(new NcLibraryScan(ProjectNCConfigUtil.LIB_Framework_Library
+                    , false, IoUtil::serachFramework_LibraryJars));
+            scans.add(new NcLibraryScan(ProjectNCConfigUtil.LIB_Module_Public_Extra_Library
+                    , true, IoUtil::serachModule_Public_Extra_Library));
+            if (hyVersion) {
+                scans.add(new NcLibraryScan(ProjectNCConfigUtil.LIB_NC_Module_Public_Hyext_Library
+                        , false, IoUtil::serachNC_Module_Public_Hyext_Library));
+            }
+            scans.add(new NcLibraryScan(ProjectNCConfigUtil.LIB_NC_Module_Public_Library
+                    , false, IoUtil::serachNC_Module_Public_Library));
+            scans.add(new NcLibraryScan(ProjectNCConfigUtil.LIB_Module_Client_Extra_Library
+                    , true, IoUtil::serachModule_Client_Extra_Library));
+            if (hyVersion) {
+                scans.add(new NcLibraryScan(ProjectNCConfigUtil.LIB_Module_Client_Hyext_Library
+                        , false, IoUtil::serachModule_Client_Hyext_Library));
+            }
+            scans.add(new NcLibraryScan(ProjectNCConfigUtil.LIB_Module_Client_Library
+                    , false, IoUtil::serachModule_Client_Library));
+            scans.add(new NcLibraryScan(ProjectNCConfigUtil.LIB_Module_Private_Extra_Library
+                    , true, IoUtil::serachModule_Private_Extra_Library));
+            if (hyVersion) {
+                scans.add(new NcLibraryScan(ProjectNCConfigUtil.LIB_Module_Private_Hyext_Library
+                        , false, IoUtil::serachModule_Private_Hyext_Library));
+            }
+            scans.add(new NcLibraryScan(ProjectNCConfigUtil.LIB_Module_Private_Library
+                    , false, IoUtil::serachModule_Private_Library));
+            scans.add(new NcLibraryScan(ProjectNCConfigUtil.LIB_Module_Lang_Library
+                    , false, IoUtil::serachModule_Lang_Library));
+            scans.add(new NcLibraryScan(ProjectNCConfigUtil.LIB_Generated_EJB
+                    , false, IoUtil::serachGenerated_EJB));
+
+            // hotwebs 系列
+            List<File> hotwebs = ApplicationLibraryUtil.getHotwebsModules(project);
+            if (!hotwebs.isEmpty()) {
+                for (final File h : hotwebs) {
+                    scans.add(new NcLibraryScan(StringUtil.format("NC_LIBS/hotwebs_%s", h.getName())
+                            , false, home -> IoUtil.serachHotwebs_Library(home, h.getName())));
+                }
+            }
+
+            scans.add(new NcLibraryScan(ProjectNCConfigUtil.LIB_RESOURCES
+                    , false, IoUtil::serachResources));
+
+            // 扫描 + 建库 两个阶段，外加 U8Cloud 的 xerces.jar 和 模块依赖 两个小步骤
+            final int totalWork = scans.size() * 2 + 2;
+            int step = 0;
+
+            // U8Cloud 的第一个依赖：xerces.jar
+            if (u8Cloud) {
+                File jar = new File(ncHome, "external" + File.separatorChar + "lib" + File.separatorChar
+                        + "xerces.jar");
+                if (jar.isFile()) {
+                    checkCanceled(indicator);
+                    indicator.setText("创建依赖库：" + ProjectNCConfigUtil.U8C_RUN_FIRST_DEPEND);
+                    indicator.setFraction((double) ++step / totalWork);
+                    addLibrary(project, ProjectNCConfigUtil.U8C_RUN_FIRST_DEPEND
+                            , CollUtil.toList(jar), libraries);
+                }
+            }
+
+            // 2. 后台线程扫描所有文件（大目录扫描支持取消，见 IoUtil#scanProgressTick）
+            for (NcLibraryScan scan : scans) {
+                checkCanceled(indicator);
+                indicator.setText("扫描依赖：" + scan.libraryName);
+                indicator.setFraction((double) step / totalWork);
+                ++step;
+
+                IoUtil.setScanProgress(indicator);
                 try {
-                    if (NcVersionEnum.U8Cloud.equals(ProjectNCConfigUtil.getNCVersion())) {
-                        File jar = new File(ncHome, "external" + File.separatorChar + "lib" + File.separatorChar +
-                                "xerces.jar");
-                        if (jar.isFile()) {
-                            LibraryExList.add(ApplicationLibraryUtil.addApplicationLibrary(project,
-                                    ProjectNCConfigUtil.U8C_RUN_FIRST_DEPEND
-                                    , CollUtil.toList(jar)));
-                        }
-                    }
-
-                    // 是否为行业版
-                    boolean hyVersion = true; // ProjectNCConfigUtil.isHyVersion(project);
-
-                    LibraryExList.add(ApplicationLibraryUtil.addApplicationLibrary(project,
-                            ProjectNCConfigUtil.LIB_Ant_Library
-                            , IoUtil.serachAllNcAntJars(ncHome)));
-
-                    LibraryExList.add(ApplicationLibraryUtil.addApplicationLibrary(project,
-                            ProjectNCConfigUtil.LIB_Product_Common_Library
-                            , IoUtil.serachProduct_Common_LibraryJars(ncHome)));
-
-                    LibraryExList.add(ApplicationLibraryUtil.addApplicationLibrary(project,
-                            ProjectNCConfigUtil.LIB_Middleware_Library
-                            , IoUtil.serachMiddleware_LibraryJars(ncHome)));
-
-                    LibraryExList.add(ApplicationLibraryUtil.addApplicationLibrary(project,
-                            ProjectNCConfigUtil.LIB_Framework_Library
-                            , IoUtil.serachFramework_LibraryJars(ncHome)));
-
-                    ArrayList<File> extraJars = IoUtil.serachModule_Public_Extra_Library(ncHome);
-                    if (!extraJars.isEmpty()) {
-                        LibraryExList.add(ApplicationLibraryUtil.addApplicationLibrary(project,
-                                ProjectNCConfigUtil.LIB_Module_Public_Extra_Library
-                                , extraJars));
-                    }
-                    if (hyVersion) {
-                        LibraryExList.add(ApplicationLibraryUtil.addApplicationLibrary(project,
-                                ProjectNCConfigUtil.LIB_NC_Module_Public_Hyext_Library
-                                , IoUtil.serachNC_Module_Public_Hyext_Library(ncHome)));
-                    }
-                    LibraryExList.add(ApplicationLibraryUtil.addApplicationLibrary(project,
-                            ProjectNCConfigUtil.LIB_NC_Module_Public_Library
-                            , IoUtil.serachNC_Module_Public_Library(ncHome)));
-
-                    extraJars = IoUtil.serachModule_Client_Extra_Library(ncHome);
-                    if (!extraJars.isEmpty()) {
-                        LibraryExList.add(ApplicationLibraryUtil.addApplicationLibrary(project,
-                                ProjectNCConfigUtil.LIB_Module_Client_Extra_Library
-                                , extraJars));
-                    }
-                    if (hyVersion) {
-                        LibraryExList.add(ApplicationLibraryUtil.addApplicationLibrary(project,
-                                ProjectNCConfigUtil.LIB_Module_Client_Hyext_Library
-                                , IoUtil.serachModule_Client_Hyext_Library(ncHome)));
-                    }
-                    LibraryExList.add(ApplicationLibraryUtil.addApplicationLibrary(project,
-                            ProjectNCConfigUtil.LIB_Module_Client_Library
-                            , IoUtil.serachModule_Client_Library(ncHome)));
-
-                    extraJars = IoUtil.serachModule_Private_Extra_Library(ncHome);
-                    if (!extraJars.isEmpty()) {
-                        LibraryExList.add(ApplicationLibraryUtil.addApplicationLibrary(project,
-                                ProjectNCConfigUtil.LIB_Module_Private_Extra_Library
-                                , extraJars));
-                    }
-                    if (hyVersion) {
-                        LibraryExList.add(ApplicationLibraryUtil.addApplicationLibrary(project,
-                                ProjectNCConfigUtil.LIB_Module_Private_Hyext_Library
-                                , IoUtil.serachModule_Private_Hyext_Library(ncHome)));
-                    }
-                    LibraryExList.add(ApplicationLibraryUtil.addApplicationLibrary(project,
-                            ProjectNCConfigUtil.LIB_Module_Private_Library
-                            , IoUtil.serachModule_Private_Library(ncHome)));
-
-                    LibraryExList.add(ApplicationLibraryUtil.addApplicationLibrary(project,
-                            ProjectNCConfigUtil.LIB_Module_Lang_Library
-                            , IoUtil.serachModule_Lang_Library(ncHome)));
-                    LibraryExList.add(ApplicationLibraryUtil.addApplicationLibrary(project,
-                            ProjectNCConfigUtil.LIB_Generated_EJB
-                            , IoUtil.serachGenerated_EJB(ncHome)));
-
-                    //hotwebs系列
-                    List<File> hotwebs = ApplicationLibraryUtil.getHotwebsModules(project);
-                    if (!hotwebs.isEmpty()) {
-                        for (File h : hotwebs) {
-                            LibraryExList.add(ApplicationLibraryUtil.addApplicationLibrary(project
-                                    , StringUtil.format("NC_LIBS/hotwebs_%s", h.getName())
-                                    , IoUtil.serachHotwebs_Library(ncHome, h.getName())));
-                        }
-                    }
-
-                    LibraryExList.add(ApplicationLibraryUtil.addApplicationLibrary(project,
-                            ProjectNCConfigUtil.LIB_RESOURCES
-                            , IoUtil.serachResources(ncHome)));
-                } catch (Exception e) {
-                    e.printStackTrace();
-                    LogUtil.error("更新NC依赖库失败:" + e.getMessage(), e);
+                    scan.files = scan.jarScan.scan(ncHome);
                 } finally {
+                    IoUtil.setScanProgress(null);
                 }
 
-                return true;
+                if (scan.files == null) {
+                    scan.files = new ArrayList<>();
+                }
             }
-        });
 
-        finalsh = ApplicationManager.getApplication().runWriteAction(new Computable<Boolean>() {
-            @Override
-            public Boolean compute() {
-                try {
-                    // 向项目模块依赖中增加新增的库
-                    Module[] modules = IdeaProjectGenerateUtil.getProjectModules(project);
-                    for (Module module : modules) {
-                        for (LibraryEx library : LibraryExList) {
-                            ApplicationLibraryUtil.removeLib(module,
-                                    library.getName());
+            // 3. 回 EDT 创建/更新 Library
+            for (NcLibraryScan scan : scans) {
+                checkCanceled(indicator);
+                indicator.setText("创建依赖库：" + scan.libraryName);
+                indicator.setFraction((double) step / totalWork);
+                ++step;
 
-                            ModuleRootModificationUtil.addDependency(module, library,
-                                    ProjectNCConfigUtil.getLibScope(module), false);
+                if (scan.skipWhenEmpty && scan.files.isEmpty()) {
+                    continue;
+                }
+
+                addLibrary(project, scan.libraryName, scan.files, libraries);
+            }
+
+            // 4. 回 EDT 向项目模块依赖中增加新增的库
+            checkCanceled(indicator);
+            indicator.setText("写入模块依赖...");
+            indicator.setFraction((double) step / totalWork);
+
+            final ArrayList<LibraryEx> finalLibraries = libraries;
+            // 进度框是模态的，必须用 ModalityState.any()，否则 EDT 上的写操作会被模态状态挡住导致卡死
+            ApplicationManager.getApplication().invokeAndWait(() ->
+                    ApplicationManager.getApplication().runWriteAction(() -> {
+                        Module[] modules = IdeaProjectGenerateUtil.getProjectModules(project);
+                        for (Module module : modules) {
+                            for (LibraryEx library : finalLibraries) {
+                                if (library == null) {
+                                    continue;
+                                }
+
+                                ApplicationLibraryUtil.removeLib(module, library.getName());
+
+                                ModuleRootModificationUtil.addDependency(module, library
+                                        , ProjectNCConfigUtil.getLibScope(module), false);
+                            }
                         }
-                    }
-                } catch (Exception e) {
-                    e.printStackTrace();
-                    LogUtil.error("更新NC依赖库失败:" + e.getMessage(), e);
-                }
+                    }), ModalityState.any());
 
-                return true;
+            indicator.setText("更新 NC 库依赖 完成");
+            indicator.setFraction(1D);
+        } catch (ProcessCanceledException pce) {
+            throw pce;
+        } catch (Exception e) {
+            e.printStackTrace();
+            LogUtil.error("更新NC依赖库失败:" + e.getMessage(), e);
+        } finally {
+            IoUtil.setScanProgress(null);
+        }
+    }
+
+    /**
+     * 回 EDT 创建/更新一个 Library（ApplicationLibraryUtil#addApplicationLibrary 内部自己开写操作）
+     *
+     * @param project     项目
+     * @param libraryName 库名
+     * @param files       库文件
+     * @param collector   收集创建好的库
+     */
+    private static void addLibrary(@NotNull Project project, @NotNull String libraryName, @NotNull List<File> files
+            , @NotNull final ArrayList<LibraryEx> collector) {
+        ApplicationManager.getApplication().invokeAndWait(() -> {
+            LibraryEx library = ApplicationLibraryUtil.addApplicationLibrary(project, libraryName, files);
+            if (library != null) {
+                collector.add(library);
             }
-        });
+        }, ModalityState.any());
+    }
+
+    /**
+     * 进度条被取消就抛异常终止
+     *
+     * @param indicator 进度条
+     */
+    private static void checkCanceled(@NotNull ProgressIndicator indicator) {
+        if (indicator.isCanceled()) {
+            throw new ProcessCanceledException();
+        }
     }
 
     /**

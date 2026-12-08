@@ -1,6 +1,6 @@
 package com.air.nc5dev.acion.meta;
 
-import com.air.nc5dev.editor.bmf.BmfFileEditorProvider;
+import com.air.nc5dev.editor.bmf.canvas.BmfFileEditorProvider;
 import com.intellij.openapi.actionSystem.AnActionEvent;
 import com.intellij.openapi.actionSystem.CommonDataKeys;
 import com.intellij.openapi.fileEditor.FileEditorManager;

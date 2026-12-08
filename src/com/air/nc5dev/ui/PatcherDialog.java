@@ -57,6 +57,8 @@ import org.jetbrains.annotations.Nullable;
 
 import javax.swing.AbstractAction;
 import javax.swing.Action;
+import javax.swing.Box;
+import javax.swing.BoxLayout;
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
 import javax.swing.JComboBox;
@@ -130,6 +132,12 @@ public class PatcherDialog extends DialogWrapper {
     JBCheckBox onleyFullSql;
     JBCheckBox deleteDir;
     JBCheckBox reWriteSourceFile;
+    JBCheckBox exportFrontSource;
+    JBCheckBox exportClientSource;
+    JBCheckBox exportPublicSource;
+    JBCheckBox exportPrivateSource;
+    JBCheckBox obfuscateWriteComment;
+    JTextField textField_obfuscatePercent;
     JBCheckBox saveConfig;
     JBCheckBox no2Jar;
     JBCheckBox zip;
@@ -300,8 +308,27 @@ public class PatcherDialog extends DialogWrapper {
         exportResources = exportOption("导出前端资源（resources）", "exportResources", true);
         exportHotwebsClass = new JBCheckBox("导出 client", true);
         exportModules = exportOption("导出 public 和 private", "exportModules", true);
-        reWriteSourceFile = exportOption("覆写导出的 Java 和 JS 源码", "reWriteSourceFile", false);
-        reWriteSourceFile.setToolTipText("将导出的 Java 和 JS 源码内容替换为 __SOURCE__CODE__");
+
+        // 4 个源码开关：只控制源码文件（.java / 前端源码），不影响 class 文件和 jar 打包
+        // Four source switches only control source files; class files and jars are unaffected.
+        exportFrontSource = exportOption("导出前端源码", "exportFrontSource", true);
+        exportClientSource = exportOption("导出 client 源码", "exportClientSource", true);
+        exportPublicSource = exportOption("导出 public 源码", "exportPublicSource", true);
+        exportPrivateSource = exportOption("导出 private 源码", "exportPrivateSource", true);
+
+        reWriteSourceFile = exportOption("混淆导出的 Java 和 JS 源码", "reWriteSourceFile", false);
+        reWriteSourceFile.setToolTipText("勾选后随机删除导出源码文件指定比例的行");
+        obfuscateWriteComment = exportOption("写入混淆注释内容", "obfuscateWriteComment", true);
+        obfuscateWriteComment.setToolTipText("勾选后把 QQ/微信/时间/原始信息/MD5 等混淆注释写到源码文件末尾；不勾选则不写入");
+        textField_obfuscatePercent = new JBTextField("50", 4);
+        textField_obfuscatePercent.setToolTipText("随机删除源码文件的行百分比，默认 50 表示随机删除 50% 的行");
+        textField_obfuscatePercent.setEnabled(reWriteSourceFile.isSelected());
+        obfuscateWriteComment.setEnabled(reWriteSourceFile.isSelected());
+        reWriteSourceFile.addActionListener(e -> {
+            textField_obfuscatePercent.setEnabled(reWriteSourceFile.isSelected());
+            obfuscateWriteComment.setEnabled(reWriteSourceFile.isSelected());
+        });
+
         saveConfig = new JBCheckBox("保留本次导出配置");
         no2Jar = new JBCheckBox("不将类文件打包成 JAR");
         exportModuleMeteinfo = new JBCheckBox("导出模块的 META-INF 目录");
@@ -309,11 +336,52 @@ public class PatcherDialog extends DialogWrapper {
         exportModuleResources = new JBCheckBox("导出模块的 resources 目录");
         exportModuleLib = new JBCheckBox("导出模块的 lib 目录");
         for (JBCheckBox option : new JBCheckBox[]{exportSql, exportResources, exportHotwebsClass,
-                exportModules, reWriteSourceFile, saveConfig, no2Jar, exportModuleMeteinfo,
+                exportModules}) {
+            form.addRow(option);
+        }
+        form.addRow(exportSourceOptions());
+        form.addRow(reWriteSourceFile);
+        form.addRow(obfuscateWriteComment);
+        form.addField("混淆行（随机删除行百分比）", textField_obfuscatePercent);
+        for (JBCheckBox option : new JBCheckBox[]{saveConfig, no2Jar, exportModuleMeteinfo,
                 exportModuleMetadata, exportModuleResources, exportModuleLib}) {
             form.addRow(option);
         }
         return form;
+    }
+
+    /**
+     * 4 个源码导出开关放同一行，界面更紧凑
+     */
+    private JPanel exportSourceOptions() {
+        JPanel panel = new JPanel();
+        panel.setLayout(new BoxLayout(panel, BoxLayout.X_AXIS));
+        for (JBCheckBox box : new JBCheckBox[]{exportFrontSource, exportClientSource,
+                exportPublicSource, exportPrivateSource}) {
+            panel.add(box);
+            panel.add(Box.createHorizontalStrut(JBUI.scale(12)));
+        }
+        panel.add(Box.createHorizontalGlue());
+        return panel;
+    }
+
+    /**
+     * 读取“混淆行”输入框里的删除百分比，非法输入按默认 50 处理
+     */
+    private int obfuscateLinePercent() {
+        String text = textField_obfuscatePercent.getText();
+        if (text == null) {
+            return 50;
+        }
+        text = text.trim();
+        if (text.endsWith("%")) {
+            text = text.substring(0, text.length() - 1).trim();
+        }
+        try {
+            return Math.max(0, Math.min(100, Integer.parseInt(text)));
+        } catch (NumberFormatException e) {
+            return 50;
+        }
     }
 
     private JButton directoryButton(JTextField field, String defaultDirectory) {
@@ -620,6 +688,14 @@ public class PatcherDialog extends DialogWrapper {
         filtersql.setSelected(c.filtersql);
         rebuild.setSelected(c.rebuildsql);
         reWriteSourceFile.setSelected(c.reWriteSourceFile);
+        exportFrontSource.setSelected(c.exportFrontSource);
+        exportClientSource.setSelected(c.exportClientSource);
+        exportPublicSource.setSelected(c.exportPublicSource);
+        exportPrivateSource.setSelected(c.exportPrivateSource);
+        textField_obfuscatePercent.setText(String.valueOf(c.obfuscateLinePercent));
+        obfuscateWriteComment.setSelected(c.obfuscateWriteComment);
+        textField_obfuscatePercent.setEnabled(reWriteSourceFile.isSelected());
+        obfuscateWriteComment.setEnabled(reWriteSourceFile.isSelected());
         reNpmBuild.setSelected(c.reNpmBuild);
         deleteDir.setSelected(c.deleteDir);
         format4Ygj.setSelected(c.format4Ygj);
@@ -704,6 +780,12 @@ public class PatcherDialog extends DialogWrapper {
         contentVO.rebuildsql = rebuild.isSelected();
         if (contentVO.rebuildsql) contentVO.selectedSqlConfigFiles = sqlConfigPanel.checkedConfigs();
         contentVO.reWriteSourceFile = reWriteSourceFile.isSelected();
+        contentVO.obfuscateLinePercent = obfuscateLinePercent();
+        contentVO.obfuscateWriteComment = obfuscateWriteComment.isSelected();
+        contentVO.exportFrontSource = exportFrontSource.isSelected();
+        contentVO.exportClientSource = exportClientSource.isSelected();
+        contentVO.exportPublicSource = exportPublicSource.isSelected();
+        contentVO.exportPrivateSource = exportPrivateSource.isSelected();
         contentVO.reNpmBuild = reNpmBuild.isSelected();
         contentVO.deleteDir = deleteDir.isSelected();
         contentVO.format4Ygj = format4Ygj.isSelected();

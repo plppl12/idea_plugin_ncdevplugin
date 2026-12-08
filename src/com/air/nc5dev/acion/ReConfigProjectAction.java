@@ -6,13 +6,12 @@ import com.air.nc5dev.util.ProjectNCConfigUtil;
 import com.air.nc5dev.util.StringUtil;
 import com.air.nc5dev.util.idea.ProjectUtil;
 import com.intellij.openapi.actionSystem.AnActionEvent;
-import com.intellij.openapi.module.Module;
-import com.intellij.openapi.module.ModuleManager;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.ui.Messages;
 
 /**
- *
+ * 重新配置整个项目 NC 结构：生成所有模块的目录、配置文件、部署到 NC HOME，并配置依赖和源码文件夹。 <br>
+ * 全流程带进度条、后台执行，不会卡界面。
  */
 public class ReConfigProjectAction extends AbstractIdeaAction {
 
@@ -22,7 +21,7 @@ public class ReConfigProjectAction extends AbstractIdeaAction {
         ProjectUtil.setProject(project);
         ProjectNCConfigUtil.initConfigFile(project);
         if (StringUtil.isBlank(ProjectNCConfigUtil.getNCHomePath())) {
-            //没有配置NC home！
+            ProjectUtil.warnNotification("未配置 NC HOME，无法重新配置项目结构！", project);
             return;
         }
 
@@ -32,9 +31,6 @@ public class ReConfigProjectAction extends AbstractIdeaAction {
             return;
         }
 
-        Module[] modules = IdeaProjectGenerateUtil.getProjectModules(project);
-        for (Module module1 : modules) {
-            ReConfigModuleAction.setModuel(module1);
-        }
+        IdeaProjectGenerateUtil.reConfigModuleStructures(project, null);
     }
 }

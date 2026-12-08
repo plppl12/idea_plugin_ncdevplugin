@@ -1,16 +1,16 @@
 package com.air.nc5dev.util.docgenerate;
 
-import com.intellij.openapi.actionSystem.AnAction;
+import com.air.nc5dev.acion.base.AbstractIdeaAction;
 import com.intellij.openapi.actionSystem.AnActionEvent;
 
 /**
  * @author xiaobiao
  * @version 2020/9/26
  */
-public class GenerateGetAction extends AnAction {
+public class GenerateGetAction extends AbstractIdeaAction {
 
     @Override
-    public void actionPerformed(AnActionEvent e) {
+    protected void doHandler(AnActionEvent e) {
         PsiUtil.showDialog(e, EnumMethodType.GET);
     }
 }

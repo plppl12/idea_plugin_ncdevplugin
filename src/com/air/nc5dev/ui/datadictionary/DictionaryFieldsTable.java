@@ -1,7 +1,7 @@
 package com.air.nc5dev.ui.datadictionary;
 
 import com.air.nc5dev.util.NcSearchQuery;
-import com.air.nc5dev.editor.bmf.BmfFieldClipboard;
+import com.air.nc5dev.editor.bmf.clipboard.BmfFieldClipboard;
 import com.intellij.ui.JBColor;
 import com.air.nc5dev.ui.compoment.AutoFitJBTable;
 import com.intellij.util.ui.JBUI;

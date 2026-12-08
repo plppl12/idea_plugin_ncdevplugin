@@ -5,7 +5,6 @@ import com.air.nc5dev.vo.NCDataSourceVO;
 import com.intellij.openapi.project.Project;
 
 import java.io.IOException;
-import java.lang.reflect.InvocationTargetException;
 import java.util.List;
 
 /**
@@ -25,53 +24,15 @@ public class DatasourceConfigUtil {
      * @param project
      * @param basePath      项目ROOT文件夹路径
      * @param dataSourceVOS 数据源们
-     * @throws IOException
+     * @return 本次新增的连接数
      */
-    public static void addDatabaseToolLinks(Project project, String basePath, List<NCDataSourceVO> dataSourceVOS)
-            throws IOException, ClassNotFoundException, NoSuchMethodException, IllegalAccessException,
-            InvocationTargetException, InstantiationException {
-        if (dataSourceVOS == null) {
-            return;
+    public static int addDatabaseToolLinks(Project project, String basePath, List<NCDataSourceVO> dataSourceVOS)
+            throws IOException {
+        if (dataSourceVOS == null || dataSourceVOS.isEmpty()) {
+            return 0;
         }
 
-        for (NCDataSourceVO ds : dataSourceVOS) {
-           /* Class<?> clz = Class.forName("com.intellij.database.dataSource.LocalDataSource");
-            Constructor<?> constructor = clz.getConstructor(String.class, String.class, String.class, String.class,
-            String.class);
-            Object d = constructor.newInstance(ds.getDataSourceName()
-                    , ds.getDriverClassName()
-                    , ds.getDatabaseUrl()
-                    , ds.getUser()
-                    , ds.getPassword());
-           *//* com.intellij.database.dataSource.LocalDataSource d = new com.intellij.database.dataSource
-           .LocalDataSource(ds.getDataSourceName()
-                    , ds.getDriverClassName()
-                    , ds.getDatabaseUrl()
-                    , ds.getUser()
-                    , ds.getPassword());*//*
-             *//*    d.setReadOnly(false);
-            d.setSingleConnection(false);
-            d.setCheckOutdated(true);
-            d.setGlobal(false);
-            d.setComment(JSON.toJSONString(ds));
-            d.setAuthRequired(true);
-            d.setPasswordStorage(com.intellij.database.dataSource.LocalDataSource.Storage.PERSIST);
-
-                    new com.intellij.database.dataSource.LocalDataSourceManager(project).addDataSource(d);
-            *//*
-
-            clz.getMethod("setComment", String.class).invoke(d, JSON.toJSONString(ds));
-            clz.getMethod("setPasswordStorage", String.class).invoke(d, JSON.toJSONString(ds));
-
-            Class<?> LocalDataSourceManagerClz = Class.forName("com.intellij.database.dataSource
-            .LocalDataSourceManager");
-            Object LocalDataSourceManagerObj = LocalDataSourceManagerClz.getMethod("getInstance", Project.class)
-            .invoke(null, project);
-
-            LocalDataSourceManagerClz.getMethod("addDataSource", clz).invoke(d);*/
-
-            ProjectUtil.addDatabaseToolLinks(basePath, dataSourceVOS);
-        }
-
+        // 一次写完整个列表即可，不要按数据源个数重复解析/重复写同一个文件
+        return ProjectUtil.addDatabaseToolLinks(project, basePath, dataSourceVOS);
     }
 }

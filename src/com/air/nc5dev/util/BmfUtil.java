@@ -2,7 +2,8 @@ package com.air.nc5dev.util;
 
 import cn.hutool.core.util.StrUtil;
 import com.air.nc5dev.enums.NcVersionEnum;
-import com.air.nc5dev.util.idea.ProjectUtil;
+import com.air.nc5dev.editor.database.DatabaseDialect;
+import com.air.nc5dev.util.template.CodeTemplates;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
@@ -17,12 +18,15 @@ import java.io.BufferedOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
-import java.io.FileWriter;
 import java.io.IOException;
 import java.io.StringWriter;
 import java.io.UnsupportedEncodingException;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.nio.file.Path;
+import java.nio.file.Files;
 import java.util.Set;
 import java.util.UUID;
 
@@ -35,6 +39,8 @@ import java.util.UUID;
 @Builder
 public class BmfUtil {
     String template;
+    @Builder.Default
+    private DatabaseDialect dialect = DatabaseDialect.ORACLE;
     private String billtype;
     private String billname;
     private String modulecode;
@@ -242,22 +248,21 @@ public class BmfUtil {
      * @email t@holdhe.com
      */
     public void newbmf() throws IOException {
-        org.dom4j.Document doc = str2Xml(template);
-        if (doc == null) {
-            //System.out.println("读取XML后创建dom对象失败!");
-            return;
-        }
+        String rootId = UUID.randomUUID().toString();
+        String module = modulecode.toLowerCase(Locale.ROOT);
+        String billCodeLower = billtype.toLowerCase(Locale.ROOT);
+        String billClass = billtype.substring(0, 1).toUpperCase(Locale.ROOT) + billCodeLower.substring(1);
+        org.dom4j.Document doc = parseGeneratedXml(CodeTemplates.render(template, Map.of(
+                "rootId", rootId, "billCode", CodeTemplates.xml(billtype),
+                "billCodeUpper", CodeTemplates.xml(billtype.toUpperCase(Locale.ROOT)),
+                "billCodeLower", CodeTemplates.xml(billCodeLower), "billClass", CodeTemplates.xml(billClass),
+                "billName", CodeTemplates.xml(billname), "module", CodeTemplates.xml(module))));
         Element root = doc.getRootElement();
-        if (root == null) {
-            return;//连root都没有,拿我穷开心哦
-        }
 
         HashMap<String, String> replateMap = new HashMap<>(100);
-        UUID uuid = UUID.randomUUID();
-        String rootID = uuid.toString();
-        replateMap.put(root.attributeValue("id"), rootID);  //替换BMF 文件ID
+        UUID uuid;
+        replateMap.put(root.attributeValue("id"), rootId);
 
-        String mainEntityIdOld = root.attributeValue("mainEntity");
         String[] defNames = StringUtil.split(defName, ",");
         if (CollUtil.isEmpty(defNames)) {
             defNames = new String[]{"vdef"};
@@ -374,17 +379,6 @@ public class BmfUtil {
 
         }
 
-        //>>>>>>>>>>>>>>>>>>>>>>>>分割线,开始处理插件的模块名等信息>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
-        replateMap.put("${djbm}", billtype);
-        replateMap.put("${djbmupper}", billtype.toUpperCase());
-        replateMap.put("${djbmlower}", billtype.toLowerCase());
-        replateMap.put("${djbmvo}", billtype.toUpperCase().substring(0, 1)
-                + billtype.toLowerCase().substring(1, billtype.length()));
-        replateMap.put("${djmc}", billname);
-        replateMap.put("${mkbm}", modulecode.toLowerCase());
-        //>>>>>>>>>>>>>>>>>>>>>>>>>>>>>分割线,已经替换完毕>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
-
-
         String str = writ2Str(doc);
 
         Set<String> keys = replateMap.keySet();
@@ -392,7 +386,7 @@ public class BmfUtil {
             str = StrUtil.replace(str, key, replateMap.get(key));
         }
 
-        doc = str2Xml(str);//根据替换后的XML内容重新生成DOM对象
+        doc = parseGeneratedXml(str);
         // 目标文件已存在时明确报错，绝不静默覆盖用户已有的元数据文件。
         // Refuse to silently overwrite an existing metadata file.
         String outBmfPath = outfilepath + File.separatorChar + billtype + ".bmf";
@@ -402,7 +396,15 @@ public class BmfUtil {
         }
         writFile(doc, outBmfPath);
 
-        processSkIfneed(replateMap);
+        processTreeCard(module, billCodeLower, billClass);
+    }
+
+    private org.dom4j.Document parseGeneratedXml(String xml) throws IOException {
+        try {
+            return org.dom4j.DocumentHelper.parseText(xml);
+        } catch (DocumentException error) {
+            throw new IOException("生成的 BMF 无法解析：" + template, error);
+        }
     }
 
     public static void addDefFieds(String[] defNames, int start, int entityIndex, String entityId,
@@ -516,91 +518,22 @@ public class BmfUtil {
     /**
      * 树卡处理
      */
-    public void processSkIfneed(HashMap<String, String> replateMap) {
-        if (1 != type) {
+    private void processTreeCard(String module, String billCodeLower, String billClass) throws IOException {
+        if (type != 1) {
             return;
         }
-
-        String str;
-        //如果是树卡,需呀生成SQL语句
-        File sqlpath = new File(new File(outfilepath).getParentFile()
-                , new File(outfilepath).getName() + ".sql");
-        File clientpath = new File(sqlpath.getParentFile()
-                , billtype.toUpperCase().substring(0, 1)
-                + billtype.toLowerCase().substring(1, billtype.length()) + "ClassRefModel.java");
-
-        String sql = "insert into BD_REFINFO (CODE, DR, ISNEEDPARA, ISSPECIALREF, METADATATYPENAME" +
-                ", MODULENAME, NAME, PARA1, PARA2, PARA3, PK_REFINFO, REFCLASS, REFSYSTEM," +
-                " REFTYPE, RESERV1, RESERV2, RESERV3, RESID, RESIDPATH, TS, WHEREPART)" +
-                "values ('${djbm}01', 0, null, null, null, '${mkbm}', '${djmc}', null, null" +
-                ", null, '${id}', 'nc.ui.${mkbm}.ref.${djbmvo}ClassRefModel', null, 1, null, null, null" +
-                ", '${djmc}', 'ref', '2013-10-05 22:57:13', null);";
-        sql = sql.replace("${djbm}", billtype);
-        sql = sql.replace("${djbmupper}", billtype.toUpperCase());
-        sql = sql.replace("${djbmlower}", billtype.toLowerCase());
-        sql = sql.replace("${djbmvo}", billtype.toUpperCase().substring(0, 1)
-                + billtype.toLowerCase().substring(1, billtype.length()));
-        sql = sql.replace("${djmc}", billname);
-        sql = sql.replace("${mkbm}", modulecode.toLowerCase());
-        sql = sql.replace("${id}", UUID.randomUUID().toString().replace("-"
-                , "").substring(0, 20));
-        //写SQL 到 sqlpath 目录,并设置到剪切板
-        writeFile(sql, sqlpath.getPath());
-
-        str = ProjectUtil.getResourceTemplatesUtf8Txt("treeCardRefModel.r");
-        replateMap.put("${djbm}", billtype);
-        replateMap.put("${djbmupper}", billtype.toUpperCase());
-        replateMap.put("${djbmlower}", billtype.toLowerCase());
-        replateMap.put("${djbmvo}", billtype.toUpperCase()
-                .substring(0, 1) + billtype.toLowerCase().substring(1, billtype.length()));
-        replateMap.put("${djmc}", billname);
-        replateMap.put("${mkbm}", modulecode.toLowerCase());
-
-        String def = "";
-        for (int i = 0; i < 100; i++) {
-            if (str.contains("")) {
-                def = "";
-                for (int x = 1; x <= defnum; x++) {
-                    def += "\n" + "<attribute accessStrategy=\"\" accesspower=\"false\" " +
-                            "accesspowergroup=\"\" calculation=\"false\" " +
-                            "classID=\"c815d664-0039-4a8b-802e-6c8f99812232\" " +
-                            "createIndustry=\"0\" dataType=\"BS000010000100001056\" " +
-                            "dataTypeStyle=\"SINGLE\" dbtype=\"varchar\" defaultValue=\"\" description=\"\"" +
-                            " displayName=\"自定义项" + x + "\" dynamic=\"true\" dynamicTable=\"\" " +
-                            "fieldName=\"def" + x + "\" fieldType=\"varchar\" fixedLength=\"false\"" +
-                            " forLocale=\"false\" help=\"\" id=\"" + UUID.randomUUID().toString() + "\" " +
-                            "industryChanged=\"false\" isActive=\"true\" isAuthorization=\"true\" " +
-                            "isDefaultDimensionAttribute=\"false\" isDefaultMeasureAttribute=\"false\" " +
-                            "isFeature=\"false\" isGlobalization=\"false\" isHide=\"false\" isKey=\"false\" " +
-                            "isNullable=\"true\" isReadOnly=\"false\" isShare=\"false\" isSource=\"true\"" +
-                            " length=\"101\" maxValue=\"\" minValue=\"\" modifyIndustry=\"0\" name=\"def" + x +
-                            "\" " +
-                            "notSerialize=\"false\" precise=\"\" refModelName=\"\" resid=\"\" sequence=\"21\"" +
-                            " typeDisplayName=\"自定义项\" typeName=\"CUSTOM\" versionType=\"0\" " +
-                            "visibility=\"public\"/>";
-                }
-                replateMap.put("${mkbm}", modulecode.toLowerCase());
-            }
-        }
-
-        //写类 str 到 目录 clientpath
-        writeFile(str, clientpath.getPath());
-    }
-
-    public void writeFile(String str, String filepath) {
-        FileWriter writer;
-        try {
-            if (!deleteFile(filepath)) {
-                creatdir(filepath.substring(0, filepath.lastIndexOf("/")));
-            }
-            File f = new File(filepath);
-            f.createNewFile();
-            writer = new FileWriter(f);
-            writer.write(str);
-
-            writer.close();
-        } catch (IOException e) {
-            e.printStackTrace();
-        }
+        Path directory = Path.of(outfilepath).toAbsolutePath();
+        Path sqlPath = directory.resolveSibling(directory.getFileName() + ".sql");
+        Path javaPath = directory.resolveSibling(billClass + "ClassRefModel.java");
+        String referenceClass = "nc.ui." + module + ".ref." + billClass + "ClassRefModel";
+        String refId = UUID.randomUUID().toString().replace("-", "").substring(0, 20);
+        String sql = CodeTemplates.render("metadata/bmf/tree-card/register.sql", Map.of(
+                "code", dialect.textLiteral(billtype + "01"), "module", dialect.textLiteral(module),
+                "name", dialect.textLiteral(billname), "refId", dialect.textLiteral(refId),
+                "referenceClass", dialect.textLiteral(referenceClass)));
+        String java = CodeTemplates.render("metadata/bmf/tree-card/TreeCardRefModel.java", Map.of(
+                "module", module, "billCodeLower", billCodeLower, "billClass", billClass));
+        Files.writeString(sqlPath, sql);
+        Files.writeString(javaPath, java);
     }
 }

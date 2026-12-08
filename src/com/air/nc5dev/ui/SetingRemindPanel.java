@@ -38,14 +38,14 @@ public class SetingRemindPanel extends JPanel {
         DialogForm.addContent(this, new JScrollPane(this.textArea_title), 4);
 
         this.comboBox_type = new JComboBox();
-        this.comboBox_type.setModel(new DefaultComboBoxModel(new String[]{"每隔多少时间", "指定某个时间"}));
+        this.comboBox_type.setModel(new DefaultComboBoxModel(new String[]{"每隔多少时间（循环）", "只提醒一次"}));
         this.comboBox_type.setSelectedIndex(0);
         DialogForm.addInput(this, this.comboBox_type, 1, 0, 0);
 
         this.lblNewLabel = new JLabel("提醒类型:");
         DialogForm.addControl(this, this.lblNewLabel, 0, 0, 1);
 
-        this.lblNewLabel_1 = new JLabel("循环时间单位:");
+        this.lblNewLabel_1 = new JLabel("时间单位:");
         DialogForm.addControl(this, this.lblNewLabel_1, 0, 1, 1);
 
         this.comboBox_timeUnit = new JComboBox();
@@ -54,7 +54,7 @@ public class SetingRemindPanel extends JPanel {
         this.comboBox_timeUnit.setSelectedIndex(1);
         DialogForm.addInput(this, this.comboBox_timeUnit, 1, 1, 0);
 
-        this.lblNewLabel_2 = new JLabel("循环时间长度:");
+        this.lblNewLabel_2 = new JLabel("时间长度:");
         DialogForm.addControl(this, this.lblNewLabel_2, 0, 2, 1);
 
         this.textField_time = new JTextField();

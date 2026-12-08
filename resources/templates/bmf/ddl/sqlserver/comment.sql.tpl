@@ -1,0 +1,2 @@
+/*[- SQL Server 使用 dbo 架构下的扩展属性存放表和列注释。
+-]*/EXEC sp_addextendedproperty @name=N'MS_Description', @value=N[(${comment})], @level0type=N'SCHEMA', @level0name=N'dbo', @level1type=N'TABLE', @level1name=N[(${table})][# th:if="${columnComment}"], @level2type=N'COLUMN', @level2name=N[(${column})][/]

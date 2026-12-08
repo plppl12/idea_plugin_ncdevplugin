@@ -1,5 +1,7 @@
 package com.air.nc5dev.util;
 
+import com.air.nc5dev.util.template.CodeTemplates;
+
 import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONArray;
 import com.alibaba.fastjson.JSONObject;
@@ -31,6 +33,7 @@ import java.util.Base64;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Matcher;
@@ -415,15 +418,7 @@ public final class DevToolboxUtil {
         JSONObject root = parseJsonObjectOrdered(json, "JSON");
         String name = sanitizeClassName(className == null || className.trim().isEmpty()
                 ? "Demo" : className.trim());
-        StringBuilder sb = new StringBuilder();
-        if (packageName != null && !packageName.trim().isEmpty()) {
-            sb.append("package ").append(packageName.trim()).append(";\n\n");
-        }
-        if (lombok) sb.append("import lombok.Data;\n");
-        sb.append("import java.util.List;\n");
-        if (needsJsonField(root)) sb.append("import com.alibaba.fastjson.annotation.JSONField;\n");
-        sb.append('\n').append(jsonObjectClass("", name, root, lombok, false));
-        return sb.toString();
+        return dtoFile(packageName, lombok, needsJsonField(root), jsonObjectClass("", name, root, lombok, false));
     }
 
     /** JSON 数组或对象转表格文本，首行为表头，列名取所有对象字段的首次出现顺序。 */
@@ -465,20 +460,15 @@ public final class DevToolboxUtil {
             String field = sqlColumnToField(original);
             fields.add(new FieldDef(field, column[1], original));
         }
-        StringBuilder sb = new StringBuilder();
-        if (packageName != null && !packageName.trim().isEmpty()) {
-            sb.append("package ").append(packageName.trim()).append(";\n\n");
-        }
-        if (lombok) sb.append("import lombok.Data;\n");
-        sb.append("import java.util.List;\n");
-        for (FieldDef field : fields) {
-            if (!field.name.equals(field.original)) {
-                sb.append("import com.alibaba.fastjson.annotation.JSONField;\n");
-                break;
-            }
-        }
-        sb.append('\n').append(renderClass("", name, false, lombok, fields, ""));
-        return sb.toString();
+        boolean needsJsonField = fields.stream().anyMatch(field -> !field.name.equals(field.original));
+        return dtoFile(packageName, lombok, needsJsonField, renderClass("", name, false, lombok, fields, ""));
+    }
+
+    private static String dtoFile(String packageName, boolean lombok, boolean jsonField, String source) {
+        String pkg = packageName == null ? "" : packageName.trim();
+        return CodeTemplates.render("toolbox/dto-file.java", Map.of(
+                "packageName", pkg, "hasPackage", !pkg.isEmpty(), "lombok", lombok,
+                "jsonField", jsonField, "source", source));
     }
 
     /** INSERT INTO 语句转 JSONArray 字符串（美化缩进）。 */
@@ -827,7 +817,9 @@ public final class DevToolboxUtil {
         if (value instanceof Boolean) return "Boolean";
         if (value instanceof Short || value instanceof Integer) return "Integer";
         if (value instanceof Long || value instanceof BigInteger) return "Long";
-        if (value instanceof Double || value instanceof Float || value instanceof BigDecimal) return "BigDecimal";
+        if (value instanceof Double || value instanceof Float || value instanceof BigDecimal) {
+            return "java.math.BigDecimal";
+        }
         if (value instanceof JSONObject) {
             String nestedName = sanitizeClassName(hint);
             nestedClasses.append(jsonObjectClass(nestedIndent, nestedName, (JSONObject) value,
@@ -846,38 +838,15 @@ public final class DevToolboxUtil {
     /** 渲染类源码：lombok 输出 @Data，否则输出 getter/setter。 */
     private static String renderClass(String indent, String className, boolean nested, boolean lombok,
                                       List<FieldDef> fields, String nestedSource) {
-        StringBuilder sb = new StringBuilder();
-        if (lombok) sb.append(indent).append("@Data\n");
-        sb.append(indent).append(nested ? "public static class " : "public class ")
-                .append(className).append(" {\n");
+        List<Map<String, Object>> modelFields = new ArrayList<>();
         for (FieldDef field : fields) {
-            if (!field.name.equals(field.original)) {
-                sb.append(indent).append("    @JSONField(name=\"")
-                        .append(escapeJava(field.original)).append("\")\n");
-            }
-            sb.append(indent).append("    private ").append(field.type)
-                    .append(" ").append(field.name).append(";\n");
+            modelFields.add(Map.of("name", field.name, "type", field.type, "suffix", capitalize(field.name),
+                    "original", escapeJava(field.original), "renamed", !field.name.equals(field.original)));
         }
-        if (!lombok) {
-            for (FieldDef field : fields) {
-                String cap = capitalize(field.name);
-                sb.append('\n')
-                        .append(indent).append("    public ").append(field.type)
-                        .append(" get").append(cap).append("() {\n")
-                        .append(indent).append("        return ").append(field.name).append(";\n")
-                        .append(indent).append("    }\n\n")
-                        .append(indent).append("    public void set").append(cap)
-                        .append("(").append(field.type).append(" ").append(field.name).append(") {\n")
-                        .append(indent).append("        this.").append(field.name)
-                        .append(" = ").append(field.name).append(";\n")
-                        .append(indent).append("    }\n");
-            }
-        }
-        if (nestedSource != null && !nestedSource.isEmpty()) {
-            sb.append('\n').append(nestedSource);
-        }
-        sb.append(indent).append("}\n");
-        return sb.toString();
+        return CodeTemplates.render("toolbox/dto.java", Map.of(
+                "indent", indent, "className", className, "nested", nested, "lombok", lombok,
+                "fields", modelFields, "hasNestedSource", nestedSource != null && !nestedSource.isEmpty(),
+                "nestedSource", nestedSource == null ? "" : nestedSource));
     }
 
     /** 递归判断是否存在被清洗过的字段名，决定是否需要 @JSONField import。 */
@@ -995,7 +964,7 @@ public final class DevToolboxUtil {
             case "decimal":
             case "numeric":
             case "money":
-                return "BigDecimal";
+                return "java.math.BigDecimal";
             case "float":
                 return "Float";
             case "double":

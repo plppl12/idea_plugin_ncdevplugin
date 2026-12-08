@@ -1,6 +1,6 @@
 package com.air.nc5dev.ui.adddeffiled;
 
-import com.air.nc5dev.editor.bmf.BmfSaveValidationDialog;
+import com.air.nc5dev.editor.bmf.validation.BmfSaveValidationDialog;
 import com.air.nc5dev.ui.DialogForm;
 import com.air.nc5dev.ui.ImportTableFieldsDialog;
 import com.air.nc5dev.util.meta.BmfReferenceLookup;

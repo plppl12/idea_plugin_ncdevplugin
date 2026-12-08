@@ -1,9 +1,10 @@
 package com.air.nc5dev.util.docgenerate;
 
-import com.intellij.codeInsight.CodeInsightActionHandler;
+import com.air.nc5dev.util.idea.LogUtil;
+import com.intellij.openapi.actionSystem.AnActionEvent;
+import com.intellij.openapi.command.WriteCommandAction;
 import com.intellij.openapi.editor.Editor;
 import com.intellij.openapi.project.Project;
-import com.intellij.openapi.ui.Messages;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.psi.JavaPsiFacade;
 import com.intellij.psi.JavaTokenType;
@@ -26,17 +27,24 @@ import com.siyeh.ig.psiutils.SerializationUtils;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
-import javax.swing.SwingUtilities;
-import java.text.MessageFormat;
+import com.air.nc5dev.util.template.CodeTemplates;
+
+import java.util.Map;
 
 /**
+ * 生成 serialVersionUID。
+ * <p>
+ * 老实现只挂在一个 BaseGenerateAction 上，必须「编辑器里有光标 + 有 PSI_FILE」才可用，
+ * 从项目树右键进来（项目树菜单组 nc5devtool）时 action 直接被隐藏/点了没反应。
+ * 现在入口改成 {@link #generate(AnActionEvent)}，类由 PsiUtil#resolvePsiClass 统一识别，
+ * 并且每一步都有明确的提示（不是可序列化类、已经有了、计算失败……）。
+ *
  * @author Beeant
  * @version 2020/6/6
  */
-public class SerializeGeneratorHandler implements CodeInsightActionHandler {
+public class SerializeGeneratorHandler implements com.intellij.codeInsight.CodeInsightActionHandler {
 
     private static final boolean m_ignoreSerializableDueToInheritance = false;
-    private static boolean _showing = false;
 
     @Nullable
     public static PsiClass getPsiClass(@Nullable VirtualFile virtualFile,
@@ -64,19 +72,70 @@ public class SerializeGeneratorHandler implements CodeInsightActionHandler {
         }
     }
 
-    private static void displayMessage(@NotNull final String message) {
-        SwingUtilities.invokeLater(new Runnable() {
-            public void run() {
-                try {
-                    if (!SerializeGeneratorHandler._showing) {
-                        SerializeGeneratorHandler._showing = true;
-                        Messages.showErrorDialog(message, "Error");
-                    }
-                } finally {
-                    SerializeGeneratorHandler._showing = false;
-                }
-            }
-        });
+    /**
+     * 菜单/按钮入口：不依赖 editor，编辑器内光标所在类、项目树选中的 .java 文件都能用。
+     */
+    public static void generate(@Nullable AnActionEvent e) {
+        final PsiClass psiClass = PsiUtil.resolvePsiClass(e);
+        if (psiClass == null) {
+            LogUtil.infoAndHide("生成 serialVersionUID 失败：请把光标放在 Java 类的代码里，"
+                    + "或者在项目树里选中一个 .java 文件。");
+            return;
+        }
+
+        final String className = psiClass.getName() == null ? "匿名类" : psiClass.getName();
+        final PsiFile psiFile = psiClass.getContainingFile();
+        if (psiFile == null || !psiFile.isValid()) {
+            LogUtil.infoAndHide("生成 serialVersionUID 失败：" + className + " 所在文件无效，请先保存文件。");
+            return;
+        }
+
+        if (psiClass.isInterface() || psiClass.isAnnotationType() || psiClass.isEnum()) {
+            LogUtil.infoAndHide("生成 serialVersionUID 失败：" + className + " 是接口/注解/枚举，不需要。");
+            return;
+        }
+
+        final PsiField oldField = getUIDField(psiClass);
+        if (oldField != null) {
+            LogUtil.infoAndHide(className + " 已经有 serialVersionUID 了（" + oldField.getText() + "），未做修改。");
+            return;
+        }
+
+        boolean serializable;
+        try {
+            serializable = needsUIDField(psiClass);
+        } catch (Throwable t) {
+            LogUtil.error("判断 " + className + " 是否实现 Serializable 失败", t);
+            return;
+        }
+        if (!serializable) {
+            LogUtil.infoAndHide("生成 serialVersionUID 失败：" + className
+                    + " 没有实现 java.io.Serializable，不需要 serialVersionUID。");
+            return;
+        }
+
+        final long serialVersionUIDValue;
+        try {
+            serialVersionUIDValue = SerialVersionUIDBuilder.computeDefaultSUID(psiClass);
+        } catch (Throwable t) {
+            LogUtil.error("计算 " + className + " 的 serialVersionUID 失败", t);
+            return;
+        }
+
+        final Project project = psiClass.getProject();
+        final VirtualFile virtualFile = psiFile.getVirtualFile();
+        final String extension = virtualFile == null ? "java" : virtualFile.getExtension();
+
+        try {
+            WriteCommandAction.writeCommandAction(project, psiFile)
+                    .withGlobalUndo()
+                    .run(() -> insertSerialVersionUID(project, extension, psiClass, serialVersionUIDValue));
+        } catch (Throwable t) {
+            LogUtil.error("写入 serialVersionUID 失败", t);
+            return;
+        }
+
+        LogUtil.infoAndHide("已为 " + className + " 生成 serialVersionUID = " + serialVersionUIDValue + "L");
     }
 
     public static boolean needsUIDField(@Nullable PsiClass aClass) {
@@ -142,7 +201,7 @@ public class SerializeGeneratorHandler implements CodeInsightActionHandler {
     public static String getFullDeclaration(String sourceFileExtension, long serial) {
         for (Language language : Language.values()) {
             if (language.fileExtension.equals(sourceFileExtension)) {
-                return language.format.format(new String[]{Long.toString(serial)});
+                return CodeTemplates.render("idea/java/serial-uid." + language.fileExtension, Map.of("serial", serial)).stripTrailing();
             }
         }
         return null;
@@ -152,42 +211,71 @@ public class SerializeGeneratorHandler implements CodeInsightActionHandler {
         final PsiElementFactory psiElementFactory = JavaPsiFacade.getInstance(project).getElementFactory();
         final CodeStyleManager codeStyleManager = CodeStyleManager.getInstance(project);
 
-        if (psiElementFactory != null && codeStyleManager != null) {
-            try {
-                final String fullDeclaration = getFullDeclaration(extension, serial);
-                final PsiField psiField = psiElementFactory.createFieldFromText(fullDeclaration, null);
-
-                if (psiField != null) {
-                    final PsiField oldPsiField = getUIDField(psiClass);
-
-                    codeStyleManager.reformat(psiField);
-                    if (oldPsiField != null) {
-                        oldPsiField.replace(psiField);
-                    } else {
-                        psiClass.add(psiField);
-                    }
-                }
-            } catch (IncorrectOperationException e) {
-                e.printStackTrace();
+        try {
+            String fullDeclaration = getFullDeclaration(extension, serial);
+            if (fullDeclaration == null) {
+                fullDeclaration = getFullDeclaration("java", serial);
             }
+            if (fullDeclaration == null) {
+                return;
+            }
+
+            final PsiField psiField = psiElementFactory.createFieldFromText(fullDeclaration, psiClass);
+            if (psiField == null) {
+                return;
+            }
+
+            final PsiField oldPsiField = getUIDField(psiClass);
+            PsiElement added;
+            if (oldPsiField != null) {
+                added = oldPsiField.replace(psiField);
+            } else {
+                // 放在类的最前面（和 IDEA 自己的生成行为一致），而不是追加到末尾
+                PsiElement anchor = firstMember(psiClass);
+                added = anchor == null ? psiClass.add(psiField) : psiClass.addBefore(psiField, anchor);
+            }
+            if (added != null) {
+                codeStyleManager.reformat(added);
+            }
+        } catch (IncorrectOperationException e) {
+            LogUtil.error("插入 serialVersionUID 失败", e);
         }
+    }
+
+    /**
+     * 类里第一个成员（字段 → 方法 → 内部类），用作插入位置锚点；空类返回 null。
+     */
+    @Nullable
+    private static PsiElement firstMember(@NotNull PsiClass psiClass) {
+        PsiField[] fields = psiClass.getFields();
+        if (fields.length > 0) {
+            return fields[0];
+        }
+        com.intellij.psi.PsiMethod[] methods = psiClass.getMethods();
+        if (methods.length > 0) {
+            return methods[0];
+        }
+        PsiClass[] innerClasses = psiClass.getInnerClasses();
+        if (innerClasses.length > 0) {
+            return innerClasses[0];
+        }
+        return null;
     }
 
     @Override
     public void invoke(@NotNull Project project, @NotNull Editor editor, @NotNull PsiFile psiFile) {
         final PsiManager manager = PsiManager.getInstance(project);
-        // GenerateMembersUtil.
         final PsiClass psiClass = getPsiClass(psiFile.getVirtualFile(), manager, editor);
-
         if (psiClass == null) {
-            displayMessage("Not a Java class file.");
+            LogUtil.infoAndHide("生成 serialVersionUID 失败：当前文件不是 Java 类。");
             return;
         }
 
         final long serialVersionUIDValue = SerialVersionUIDBuilder.computeDefaultSUID(psiClass);
-
         if (needsUIDField(psiClass) && !hasUIDField(psiClass, serialVersionUIDValue)) {
-            insertSerialVersionUID(project, psiFile.getVirtualFile().getExtension(), psiClass, serialVersionUIDValue);
+            final VirtualFile virtualFile = psiFile.getVirtualFile();
+            insertSerialVersionUID(project, virtualFile == null ? "java" : virtualFile.getExtension(),
+                    psiClass, serialVersionUIDValue);
         }
     }
 
@@ -198,16 +286,14 @@ public class SerializeGeneratorHandler implements CodeInsightActionHandler {
 
     @SuppressWarnings("UnusedDeclaration")
     public enum Language {
-        JAVA("java", "private static final long serialVersionUID = {0}L;"),
-        GROOVY("groovy", "private static final serialVersionUID = {0}L"),
-        SCALA("scala", "private val serialVersionUID = {0}L");
+        JAVA("java"),
+        GROOVY("groovy"),
+        SCALA("scala");
 
-        private String fileExtension;
-        private MessageFormat format;
+        private final String fileExtension;
 
-        private Language(@NotNull String fileExtension, @NotNull String format) {
+        Language(@NotNull String fileExtension) {
             this.fileExtension = fileExtension;
-            this.format = new MessageFormat(format);
         }
 
         @Nullable

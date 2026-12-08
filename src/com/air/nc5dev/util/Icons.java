@@ -39,5 +39,9 @@ public class Icons {
     public static final Icon WARN = IconLoader.getIcon("/images/warn.png");
     public static final Icon SCM = IconLoader.getIcon("/images/toolWindowChanges.png");
     public static final Icon PROJECT = IconLoader.getIcon("/images/ideaProject.png");
+    /**
+     * 编辑器行号上的「查看 NCHOME 中 upm 配置」图标
+     */
+    public static final Icon UPM = IconLoader.getIcon("/images/upm.svg");
 
 }

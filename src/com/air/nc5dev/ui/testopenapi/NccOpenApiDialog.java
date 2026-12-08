@@ -88,6 +88,8 @@ public final class NccOpenApiDialog extends DialogWrapper {
     private volatile ProgressIndicator running;
     private volatile boolean canceled;
     private boolean busy;
+    /** 主面板缓存：弹框与工具窗口共用同一套构建逻辑，只构建一次 */
+    private JComponent centerPane;
 
     public NccOpenApiDialog(Project project) {
         super(project);
@@ -113,6 +115,22 @@ public final class NccOpenApiDialog extends DialogWrapper {
 
     @Override
     protected JComponent createCenterPanel() {
+        // 同一个实例只构建一次：弹框和右侧工具窗口（NccOpenApiWindowFactory）各自 new 一个实例，
+        // 用缓存保证重复调用不会把已有组件从上一个容器里搬走。
+        if (centerPane == null) {
+            centerPane = buildCenterPanel();
+        }
+        return centerPane;
+    }
+
+    /**
+     * 供右侧工具窗口直接嵌入的主面板（内容与弹框完全一致）
+     */
+    public JComponent getMainPanel() {
+        return createCenterPanel();
+    }
+
+    private JComponent buildCenterPanel() {
         JButton save = button("保存配置", () -> saveProfile(false));
         JButton saveAs = button("另存配置…", () -> saveProfile(true));
         JButton delete = button("删除配置…", this::deleteProfile);

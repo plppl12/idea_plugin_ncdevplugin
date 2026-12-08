@@ -7,6 +7,7 @@ import com.air.nc5dev.util.CollUtil;
 import com.air.nc5dev.util.IdeaProjectGenerateUtil;
 import com.air.nc5dev.util.IoUtil;
 import com.air.nc5dev.util.ProjectNCConfigUtil;
+import com.air.nc5dev.util.StringUtil;
 import com.air.nc5dev.util.XmlUtil;
 import com.air.nc5dev.vo.NCDataSourceVO;
 import com.google.common.collect.Lists;
@@ -36,6 +37,7 @@ import com.intellij.openapi.roots.impl.libraries.LibraryEx;
 import com.intellij.openapi.roots.libraries.LibraryTable;
 import com.intellij.openapi.roots.libraries.LibraryTablesRegistrar;
 import com.intellij.openapi.util.Disposer;
+import com.intellij.openapi.vfs.LocalFileSystem;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.openapi.vfs.VirtualFileManager;
 import com.intellij.psi.PsiClass;
@@ -44,10 +46,14 @@ import com.intellij.psi.search.GlobalSearchScope;
 import com.intellij.psi.search.ProjectAndLibrariesScope;
 import com.intellij.util.Alarm;
 import org.dom4j.Document;
+import org.dom4j.DocumentException;
+import org.dom4j.DocumentHelper;
+import com.air.nc5dev.util.template.CodeTemplates;
 import org.dom4j.Element;
 import org.dom4j.io.XMLWriter;
 import org.jetbrains.annotations.NotNull;
 
+import java.awt.Desktop;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -341,96 +347,274 @@ public class ProjectUtil {
      * @param dataSourceVOS 数据源们
      * @throws IOException
      */
-    public static void addDatabaseToolLinks(String basePath, List<NCDataSourceVO> dataSourceVOS) throws IOException {
-        File dsxml = new File(basePath + File.separatorChar + ".idea", "dataSources.xml");
-        File dslxml = new File(basePath + File.separatorChar + ".idea", "dataSources.local.xml");
-
-        if (!dsxml.isFile()) {
-            IoUtil.copyFile(ProjectUtil.getResourceTemplates("dataSources.xml")
-                    , dsxml.getParentFile());
+    /**
+     * 把 NC 的数据源追加到 IDEA 的 Database 连接列表。 <br>
+     * <br>
+     * 以前是直接拼 XML 写文件，IDEA 不会重读，所以用户必须先手工建几个连接、让 Database 面板
+     * 把数据源存储初始化起来，插件的连接才会被加载。这里改成：<br>
+     * 1. 文件不存在时按 IDEA 的结构渲染空骨架；<br>
+     * 2. 已存在则按 component 名精确合并，补全 format / multifile-model / created-in；<br>
+     * 3. 通过 VFS 写盘（IDEA 能感知文件变化），写完后主动打开一次 Database 面板触发加载，
+     * 再反射尝试让已打开的面板重载，避免"必须先手工加几个"。
+     *
+     * @return 本次新增的连接数
+     */
+    public static int addDatabaseToolLinks(Project project, String basePath, List<NCDataSourceVO> dataSourceVOS)
+            throws IOException {
+        if (CollUtil.isEmpty(dataSourceVOS) || StrUtil.isBlank(basePath)) {
+            return 0;
         }
-        if (!dslxml.isFile()) {
-            IoUtil.copyFile(ProjectUtil.getResourceTemplates("dataSources.local.xml")
-                    , dslxml.getParentFile());
+
+        File ideaDir = new File(basePath, ".idea");
+        if (!ideaDir.isDirectory() && !ideaDir.mkdirs()) {
+            LogUtil.error("无法创建 .idea 目录，数据源未写入：" + ideaDir.getPath());
+            return 0;
         }
 
-        Document document = XmlUtil.xmlFile2DocumentSax(dsxml);
-        Element rootElement = document.getRootElement();
-        Element component = rootElement.element("component");
+        File dsxml = new File(ideaDir, "dataSources.xml");
+        File dslxml = new File(ideaDir, "dataSources.local.xml");
 
-        Document documentLocal = XmlUtil.xmlFile2DocumentSax(dslxml);
-        Element rootElementLocal = documentLocal.getRootElement();
-        Element componentLocal = rootElementLocal.element("component");
+        Document document = loadOrCreate(dsxml, "DataSourceManagerImpl", true);
+        Document documentLocal = loadOrCreate(dslxml, "dataSourceStorageLocal", false);
+        Element component = ensureComponent(document, "DataSourceManagerImpl", true);
+        Element componentLocal = ensureComponent(documentLocal, "dataSourceStorageLocal", false);
 
         final String dataSourceElementName = "data-source";
         List<Element> elementDs = component.elements(dataSourceElementName);
-
         if (CollUtil.isEmpty(elementDs)) {
             elementDs = Lists.newArrayListWithCapacity(dataSourceVOS.size());
         }
 
         List<NCDataSourceVO> newDs = Lists.newArrayListWithCapacity(dataSourceVOS.size());
         for (NCDataSourceVO dataSourceVO : dataSourceVOS) {
-            if (elementDs.stream().noneMatch(element ->
-                    getDsName(dataSourceVO).equals(element.attributeValue("name")))) {
+            String name = getDsName(dataSourceVO);
+            final List<Element> exists = elementDs;
+            if (exists.stream().noneMatch(element -> name.equals(element.attributeValue("name")))) {
                 newDs.add(dataSourceVO);
             }
         }
 
         if (newDs.isEmpty()) {
             LogUtil.info("过滤掉已有同名数据源的连接,没有可以新增的连接!");
+            return 0;
+        }
+
+        LogUtil.info("新增数据源连接，共 " + newDs.size() + " 个");
+        for (NCDataSourceVO d : newDs) {
+            String id = UUID.fastUUID().toString();
+            String name = getDsName(d);
+
+            String user = StringUtil.get(d.getUser(), "");
+            component.add(renderDataSource("shared-entry.xml", Map.of(
+                    "id", id, "name", CodeTemplates.xml(name),
+                    "driverRef", CodeTemplates.xml(StringUtil.get(d.getDatabaseType(), "").toLowerCase(java.util.Locale.ROOT)),
+                    "remarks", CodeTemplates.xml(user + '@' + StringUtil.get(d.getPassword(), "")),
+                    "driverClass", CodeTemplates.xml(StringUtil.get(d.getDriverClassName(), "")),
+                    "url", CodeTemplates.xml(StringUtil.get(d.getDatabaseUrl(), "")))).detach());
+
+            String dbms = dbmsOf(d);
+            componentLocal.add(renderDataSource("local-entry.xml", Map.of(
+                    "id", id, "name", CodeTemplates.xml(name), "hasDbms", StrUtil.isNotBlank(dbms),
+                    "dbms", CodeTemplates.xml(dbms == null ? "" : dbms), "user", CodeTemplates.xml(user))).detach());
+        }
+
+        writeXml(project, dsxml, document);
+        writeXml(project, dslxml, documentLocal);
+
+        // 关键：写完再打开 Database 面板，让它在初始化时读到的就是新文件；
+        // 面板如果已经打开过，内存里是旧模型，尝试反射让它重载。
+        activateDatabaseToolWindow(project);
+        reloadDataSourceCache(project);
+
+        LogUtil.info("生成数据库连接成功，共 " + newDs.size() + " 个");
+        return newDs.size();
+    }
+
+    /**
+     * 读已有 XML；文件不存在或解析失败时按 IDEA 真实结构建空骨架
+     */
+    private static Document loadOrCreate(File file, String componentName, boolean shared) throws IOException {
+        if (file.isFile()) {
+            try {
+                Document document = XmlUtil.xmlFile2DocumentSax(file);
+                if (document != null && document.getRootElement() != null) {
+                    return document;
+                }
+            } catch (Throwable e) {
+                LogUtil.info("解析 " + file.getName() + " 失败，将重建：" + e.getMessage());
+            }
+        }
+
+        String template = shared ? "dataSources.xml" : "dataSources.local.xml";
+        return renderDataSource(template, Map.of(
+                "componentName", CodeTemplates.xml(componentName), "createdIn", CodeTemplates.xml(createdIn())))
+                .getDocument();
+    }
+
+    private static Element renderDataSource(String template, Map<String, Object> model) throws IOException {
+        String xml = CodeTemplates.render("idea/datasources/" + template, model);
+        try {
+            return DocumentHelper.parseText(xml).getRootElement();
+        } catch (DocumentException error) {
+            throw new IOException("无法解析生成的数据源配置 " + template, error);
+        }
+    }
+
+    /**
+     * 按 component 名定位；找不到就用根下唯一的 component 兜底，并补全必需属性
+     */
+    private static Element ensureComponent(Document document, String name, boolean shared) {
+        Element root = document.getRootElement();
+        Element component = null;
+        for (Element element : root.elements("component")) {
+            if (name.equals(element.attributeValue("name"))) {
+                component = element;
+                break;
+            }
+        }
+        if (component == null) {
+            List<Element> components = root.elements("component");
+            if (components.size() == 1) {
+                // 老文件里 component 可能没写 name，直接复用
+                component = components.get(0);
+            }
+        }
+        if (component == null) {
+            component = root.addElement("component");
+        }
+
+        component.addAttribute("name", name);
+        if (shared) {
+            if (StrUtil.isBlank(component.attributeValue("format"))) {
+                component.addAttribute("format", "xml");
+            }
+            if (StrUtil.isBlank(component.attributeValue("multifile-model"))) {
+                component.addAttribute("multifile-model", "true");
+            }
+        } else if (StrUtil.isBlank(component.attributeValue("created-in"))) {
+            component.addAttribute("created-in", createdIn());
+        }
+        return component;
+    }
+
+    /**
+     * IDEA 的 build 号，形如 IU-212.5080.55；dataSources.local.xml 的 created-in 用它
+     */
+    private static String createdIn() {
+        try {
+            return com.intellij.openapi.application.ApplicationInfo.getInstance().getBuild().asString();
+        } catch (Throwable e) {
+            return "IU-211.7628.21";
+        }
+    }
+
+    /**
+     * 数据库类型 -> IDEA 的 dbms 标识；不确定的返回空，交给 IDEA 连接后自动识别
+     */
+    private static String dbmsOf(NCDataSourceVO d) {
+        String type = StringUtil.get(d.getDatabaseType(), "").toLowerCase();
+        if (type.contains("oracle")) {
+            return "ORACLE";
+        }
+        if (type.contains("mysql")) {
+            return "MYSQL";
+        }
+        if (type.contains("sqlserver") || type.contains("sql server")) {
+            return "SQL_SERVER";
+        }
+        if (type.contains("postgre")) {
+            return "POSTGRES";
+        }
+        if (type.contains("db2")) {
+            return "DB2";
+        }
+        if (type.contains("sqlite")) {
+            return "SQLITE";
+        }
+        return "";
+    }
+
+    /**
+     * 通过 VFS 写盘，让 IDEA 立即感知 .idea 下的配置文件变化
+     */
+    private static void writeXml(Project project, File file, Document document) throws IOException {
+        String xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" + document.asXML() + "\n";
+        byte[] bytes = xml.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+
+        com.intellij.openapi.vfs.LocalFileSystem fileSystem =
+                com.intellij.openapi.vfs.LocalFileSystem.getInstance();
+        VirtualFile virtualFile = fileSystem.refreshAndFindFileByIoFile(file);
+        if (virtualFile == null) {
+            // 文件还不存在：先落盘再刷新，否则 VFS 里找不到这个路径
+            java.nio.file.Files.write(file.toPath(), bytes);
+            virtualFile = fileSystem.refreshAndFindFileByIoFile(file);
+        }
+        if (virtualFile == null) {
+            LogUtil.error("写入数据源配置失败：" + file.getPath());
             return;
         }
 
-        LogUtil.info("新增连接: " + newDs.toString());
-        Element dele;
-        Element deleLocal;
-        String id;
-        String name;
-        for (NCDataSourceVO d : newDs) {
-            dele = component.addElement(dataSourceElementName);
-            dele.addAttribute("source", "LOCAL");
-            id = UUID.fastUUID().toString();
-            dele.addAttribute("uuid", id);
-            name = getDsName(d);
-            dele.addAttribute("name", name);
-            dele.addElement("driver-ref").setText(d.getDatabaseType().toLowerCase());
-            dele.addElement("synchronize").setText("true");
-            dele.addElement("remarks").setText(d.getUser() + '@' + d.getPassword());
-            dele.addElement("auto-commit").setText("false");
-            dele.addElement("jdbc-driver").setText(d.getDriverClassName());
-            dele.addElement("jdbc-url").setText(d.getDatabaseUrl());
-            dele.addElement("driver-properties")
-                    .addElement("property")
-                    .addAttribute("name", "v$session.program")
-                    .addAttribute("value", "DataGrip");
+        final VirtualFile target = virtualFile;
+        ApplicationManager.getApplication().runWriteAction(() -> {
+            try {
+                target.setBinaryContent(bytes);
+            } catch (IOException e) {
+                LogUtil.error("写入数据源配置失败：" + target.getPath(), e);
+            }
+        });
+    }
 
-
-            deleLocal = componentLocal.addElement("data-source")
-                    .addAttribute("name", name)
-                    .addAttribute("uuid", id);
-            deleLocal.addElement("database-info")
-                    .addAttribute("product", "")
-                    .addAttribute("version", "")
-                    .addAttribute("jdbc-version", "")
-                    .addAttribute("driver-name", "")
-                    .addAttribute("driver-version", "");
-            deleLocal.addElement("secret-storage").setText("master_key");
-            deleLocal.addElement("first-sync").setText("true");
-            deleLocal.addElement("user-name").setText(d.getUser());
-            deleLocal.addElement("introspection-schemas").setText("*:");
+    /**
+     * 打开右侧 Database 面板：IDEA 只有面板初始化时才建立数据源存储并读取配置文件
+     */
+    private static void activateDatabaseToolWindow(Project project) {
+        try {
+            com.intellij.openapi.wm.ToolWindowManager manager =
+                    com.intellij.openapi.wm.ToolWindowManager.getInstance(project);
+            com.intellij.openapi.wm.ToolWindow toolWindow = manager == null ? null : manager.getToolWindow("Database");
+            if (toolWindow == null || toolWindow.isVisible()) {
+                return;
+            }
+            toolWindow.activate(null, true);
+        } catch (Throwable e) {
+            LogUtil.info("打开 Database 面板失败（可手动点开一次）：" + e.getMessage());
         }
+    }
 
-        //保存
-        XMLWriter writer = new XMLWriter(new FileOutputStream(dsxml));
-        writer.write(document);
-        writer.close();
-
-        writer = new XMLWriter(new FileOutputStream(dslxml));
-        writer.write(documentLocal);
-        writer.close();
-
-        LogUtil.info("生成数据库连接成功");
+    /**
+     * 面板已经打开过时，内存里是旧模型，反射尝试让它重读配置文件；失败就等用户重启 IDEA
+     */
+    private static void reloadDataSourceCache(Project project) {
+        String[] classes = {"com.intellij.database.dataSource.DataSourceManagerEx",
+                "com.intellij.database.dataSource.LocalDataSourceManager",
+                "com.intellij.database.dataSource.DataSourceManager"};
+        String[] methods = {"reloadCache", "reloadModels", "reload", "refresh"};
+        for (String className : classes) {
+            try {
+                Class<?> clazz = Class.forName(className);
+                Object instance;
+                try {
+                    instance = clazz.getMethod("getInstance", Project.class).invoke(null, project);
+                } catch (Throwable e) {
+                    instance = null;
+                }
+                if (instance == null) {
+                    continue;
+                }
+                for (String method : methods) {
+                    try {
+                        Method m = clazz.getMethod(method);
+                        m.setAccessible(true);
+                        m.invoke(instance);
+                        return;
+                    } catch (Throwable ignore) {
+                        // 该方法不存在或不可调用，继续试下一个
+                    }
+                }
+            } catch (Throwable ignore) {
+                // 没有安装 Database 插件时正常走到这里
+            }
+        }
     }
 
     private static String getDsName(NCDataSourceVO d) {
@@ -562,6 +746,39 @@ public class ProjectUtil {
                 }
             }
         }, ModalityState.NON_MODAL);
+    }
+
+    /**
+     * 用 IDEA 自己的编辑器打开一个本地文件（不在项目里也可以）。 <br>
+     * .xml 会自动走 IDEA 的 XML 编辑器（语法高亮、结构视图、DTD 校验），.java/.js 同理。 <br>
+     * 打不开时才退化成用系统默认程序打开。
+     *
+     * @param project 项目，null 时用默认项目
+     * @param file    要打开的文件
+     * @return 是否用 IDEA 编辑器打开成功
+     */
+    public static boolean openInEditor(Project project, File file) {
+        Project p = null == project ? getDefaultProject() : project;
+        if (p == null || p.isDisposed() || file == null || !file.isFile()) {
+            return false;
+        }
+
+        // 文件可能不在项目里、VFS 还没记录，所以先刷新再找
+        VirtualFile vf = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(file);
+        if (vf == null) {
+            try {
+                Desktop.getDesktop().open(file);
+            } catch (Throwable ignore) {
+            }
+            return false;
+        }
+
+        final VirtualFile target = vf;
+        ApplicationManager.getApplication().invokeLater(() -> {
+            FileEditorManager.getInstance(p).openFile(target, true);
+        }, ModalityState.NON_MODAL);
+
+        return true;
     }
 
     public static void openFile(Project project, String path, int row, int column) {

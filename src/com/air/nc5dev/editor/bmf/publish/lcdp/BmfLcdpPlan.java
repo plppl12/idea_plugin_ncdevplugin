@@ -1,0 +1,595 @@
+package com.air.nc5dev.editor.bmf.publish.lcdp;
+
+import com.air.nc5dev.editor.bmf.canvas.BmfCanvasDocument;
+import com.air.nc5dev.editor.bmf.ddl.BmfDdlDialect;
+import com.air.nc5dev.editor.bmf.ddl.BmfDdlPlan;
+import com.air.nc5dev.editor.bmf.generation.BmfCanvasCodeGeneration;
+import com.air.nc5dev.util.meta.consts.PropertyDataTypeEnum;
+
+import org.dom4j.Element;
+
+import javax.lang.model.SourceVersion;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+
+import static com.air.nc5dev.editor.bmf.canvas.BmfCanvasDocument.attr;
+
+/** Builds an offline generation plan from the editor snapshot. */
+public final class BmfLcdpPlan {
+    static final String HISTORY_FORMAT = "1";
+    static final int CODE_SEQUENCE_DIGITS = 8;
+
+    public enum Kind {
+        DESKTOP("代码定制"), REFERENCE("参照生成器"), MOBILE("移动代码定制");
+
+        private final String title;
+
+        Kind(String title) {
+            this.title = title;
+        }
+
+        @Override
+        public String toString() {
+            return title;
+        }
+    }
+
+    enum Layout {
+        GRID("单表"), MASTER_DETAIL("主从表"), TREE_GRID("树表"), TREE_CARD("树卡");
+
+        private final String title;
+
+        Layout(String title) {
+            this.title = title;
+        }
+
+        @Override
+        public String toString() {
+            return title;
+        }
+    }
+
+    enum FunctionType {
+        BUSINESS("业务类应用"), MANAGEMENT("管理类应用"), SYSTEM("系统类应用"), COMBINED("管理及业务类应用");
+
+        private final String label;
+
+        FunctionType(String label) {
+            this.label = label;
+        }
+
+        @Override
+        public String toString() {
+            return label;
+        }
+    }
+
+    static final class PcOptions {
+        final FunctionType functionType;
+        final String menuCode;
+        final String menuName;
+        final boolean attachments;
+        final boolean printing;
+        final boolean listDetails;
+        final boolean embeddedReports;
+        final boolean approvalFlow;
+        final Layout archiveReference;
+        final boolean archiveStatus;
+        final boolean codeRule;
+        final String userDefCategory;
+        final boolean openApi;
+
+        PcOptions(FunctionType functionType, String menuCode, String menuName) {
+            this(functionType, menuCode, menuName, false, false);
+        }
+
+        PcOptions(FunctionType functionType, String menuCode, String menuName, boolean attachments, boolean printing) {
+            this(functionType, menuCode, menuName, attachments, printing, false, false, false);
+        }
+
+        PcOptions(FunctionType functionType, String menuCode, String menuName, boolean attachments, boolean printing,
+                  boolean listDetails, boolean embeddedReports, boolean approvalFlow) {
+            this(functionType, menuCode, menuName, attachments, printing, listDetails, embeddedReports, approvalFlow, null);
+        }
+
+        PcOptions(FunctionType functionType, String menuCode, String menuName, boolean attachments, boolean printing,
+                  boolean listDetails, boolean embeddedReports, boolean approvalFlow, Layout archiveReference) {
+            this(functionType, menuCode, menuName, attachments, printing, listDetails, embeddedReports, approvalFlow,
+                    archiveReference, false);
+        }
+
+        PcOptions(FunctionType functionType, String menuCode, String menuName, boolean attachments, boolean printing,
+                  boolean listDetails, boolean embeddedReports, boolean approvalFlow, Layout archiveReference,
+                  boolean archiveStatus) {
+            this(functionType, menuCode, menuName, attachments, printing, listDetails, embeddedReports, approvalFlow,
+                    archiveReference, archiveStatus, false);
+        }
+
+        PcOptions(FunctionType functionType, String menuCode, String menuName, boolean attachments, boolean printing,
+                  boolean listDetails, boolean embeddedReports, boolean approvalFlow, Layout archiveReference,
+                  boolean archiveStatus, boolean codeRule) {
+            this(functionType, menuCode, menuName, attachments, printing, listDetails, embeddedReports, approvalFlow,
+                    archiveReference, archiveStatus, codeRule, "");
+        }
+
+        PcOptions(FunctionType functionType, String menuCode, String menuName, boolean attachments, boolean printing,
+                  boolean listDetails, boolean embeddedReports, boolean approvalFlow, Layout archiveReference,
+                  boolean archiveStatus, boolean codeRule, String userDefCategory) {
+            this(functionType, menuCode, menuName, attachments, printing, listDetails, embeddedReports, approvalFlow,
+                    archiveReference, archiveStatus, codeRule, userDefCategory, false);
+        }
+
+        PcOptions(FunctionType functionType, String menuCode, String menuName, boolean attachments, boolean printing,
+                  boolean listDetails, boolean embeddedReports, boolean approvalFlow, Layout archiveReference,
+                  boolean archiveStatus, boolean codeRule, String userDefCategory, boolean openApi) {
+            if (!menuCode.matches("[A-Za-z0-9_]{0,50}")) {
+                throw new IllegalArgumentException("菜单项编码只允许字母、数字和下划线，最长 50 位");
+            }
+            this.functionType = Objects.requireNonNull(functionType);
+            this.menuCode = menuCode;
+            this.menuName = menuName;
+            this.attachments = attachments;
+            this.printing = printing;
+            this.listDetails = listDetails;
+            this.embeddedReports = embeddedReports;
+            this.approvalFlow = approvalFlow;
+            this.archiveReference = archiveReference;
+            this.archiveStatus = archiveStatus;
+            this.codeRule = codeRule;
+            if (!userDefCategory.matches("[A-Za-z0-9_]{0,20}")) {
+                throw new IllegalArgumentException("用户定义属性组分类需要填写分类主键（不超过 20 位）");
+            }
+            this.userDefCategory = userDefCategory;
+            this.openApi = openApi;
+            if (archiveReference == Layout.MASTER_DETAIL) {
+                throw new IllegalArgumentException("档案参照需要选择表型、树型或树表型");
+            }
+        }
+
+        @Override
+        public boolean equals(Object value) {
+            if (!(value instanceof PcOptions)) {
+                return false;
+            }
+            PcOptions other = (PcOptions) value;
+            return functionType == other.functionType && menuCode.equals(other.menuCode) && menuName.equals(other.menuName)
+                    && attachments == other.attachments && printing == other.printing && listDetails == other.listDetails
+                    && embeddedReports == other.embeddedReports && approvalFlow == other.approvalFlow
+                    && archiveReference == other.archiveReference && archiveStatus == other.archiveStatus
+                    && codeRule == other.codeRule && userDefCategory.equals(other.userDefCategory) && openApi == other.openApi;
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(functionType, menuCode, menuName, attachments, printing, listDetails, embeddedReports,
+                    approvalFlow, archiveReference, archiveStatus, codeRule, userDefCategory, openApi);
+        }
+    }
+
+    static final class Settings {
+        private final Kind kind;
+        private final Layout layout;
+        private final String module;
+        private final String code;
+        private final String name;
+        private final String javaPackage;
+        private final String codeField;
+        private final String nameField;
+        private final String parentField;
+        private final boolean front;
+        private final boolean java;
+        private final boolean vo;
+        private final boolean metadata;
+        private final boolean ddl;
+        private final String moduleCode;
+        private final String appCategory;
+        private final String orgType;
+        private final String menuParent;
+        private final String billType;
+        final PcOptions pc;
+
+        Settings(Kind kind, Layout layout, String module, String code, String name, String javaPackage,
+                    String codeField, String nameField, String parentField, boolean front, boolean java,
+                    boolean vo, boolean metadata, boolean ddl, String moduleCode, String appCategory,
+                    String orgType, String menuParent, String billType) {
+            this(kind, layout, module, code, name, javaPackage, codeField, nameField, parentField, front, java, vo,
+                    metadata, ddl, moduleCode, appCategory, orgType, menuParent, billType,
+                    new PcOptions(FunctionType.BUSINESS, "", ""));
+        }
+
+        Settings(Kind kind, Layout layout, String module, String code, String name, String javaPackage,
+                 String codeField, String nameField, String parentField, boolean front, boolean java,
+                 boolean vo, boolean metadata, boolean ddl, String moduleCode, String appCategory,
+                 String orgType, String menuParent, String billType, PcOptions pc) {
+            if (kind == null || layout == null || !module.matches("[A-Za-z][A-Za-z0-9_]*")
+                    || !code.matches("[A-Za-z0-9_]{1,50}") || name.isBlank()
+                    || !SourceVersion.isName(javaPackage) || !javaPackage.startsWith("nccloud.web.")) {
+                throw new IllegalArgumentException("请检查应用名称、编码、模块和 nccloud.web 下的 Java 包名");
+            }
+            if (!(front || java || vo || metadata || ddl)) {
+                throw new IllegalArgumentException("至少选择一种生成产物");
+            }
+            if (!billType.isBlank() && (kind == Kind.REFERENCE || !billType.matches("[A-Za-z0-9_]{1,50}"))) {
+                throw new IllegalArgumentException("单据类型编码只能包含字母、数字和下划线");
+            }
+            if (!moduleCode.isBlank() || !appCategory.isBlank() || !orgType.isBlank() || !menuParent.isBlank()) {
+                if (!moduleCode.matches("[A-Za-z0-9_]{1,20}") || !appCategory.matches("[A-Za-z0-9_]{1,50}")
+                        || !orgType.matches("[A-Za-z0-9_,]{1,50}") || !menuParent.matches("[A-Za-z0-9_]{0,50}")) {
+                    throw new IllegalArgumentException("应用注册需要填写有效的模块编码、应用分类主键和组织类型");
+                }
+            }
+            this.kind = kind;
+            this.layout = layout;
+            this.module = module;
+            this.code = code;
+            this.name = name;
+            this.javaPackage = javaPackage;
+            this.codeField = codeField;
+            this.nameField = nameField;
+            this.parentField = parentField;
+            this.front = front;
+            this.java = java;
+            this.vo = vo;
+            this.metadata = metadata;
+            this.ddl = ddl;
+            this.moduleCode = moduleCode;
+            this.appCategory = appCategory;
+            this.orgType = orgType;
+            this.menuParent = menuParent;
+            this.billType = billType;
+            this.pc = Objects.requireNonNull(pc);
+            if (kind == Kind.DESKTOP && pc.listDetails && layout != Layout.MASTER_DETAIL) {
+                throw new IllegalArgumentException("列表子表明细需要使用主从表页面");
+            }
+            if (kind == Kind.DESKTOP && pc.approvalFlow && billType.isBlank()) {
+                throw new IllegalArgumentException("审批流需要配置单据类型编码");
+            }
+            if (kind == Kind.DESKTOP && pc.codeRule && (billType.isBlank() || codeField.isBlank()
+                    || code.length() + CODE_SEQUENCE_DIGITS > 40)) {
+                throw new IllegalArgumentException("编码规则需要填写单据类型和编码属性，应用编码最长 32 位");
+            }
+            if (kind == Kind.DESKTOP && pc.openApi && billType.isBlank()) {
+                throw new IllegalArgumentException("单据 OpenAPI 需要配置单据类型编码");
+            }
+            if (kind == Kind.DESKTOP && menuParent.isBlank() && (!pc.menuCode.isBlank() || !pc.menuName.isBlank())) {
+                throw new IllegalArgumentException("配置菜单项编码或名称时，请同时指定上级菜单项");
+            }
+        }
+
+        Kind kind() {
+            return kind;
+        }
+
+        Layout layout() {
+            return layout;
+        }
+
+        String module() {
+            return module;
+        }
+
+        String code() {
+            return code;
+        }
+
+        String name() {
+            return name;
+        }
+
+        String javaPackage() {
+            return javaPackage;
+        }
+
+        String codeField() {
+            return codeField;
+        }
+
+        String nameField() {
+            return nameField;
+        }
+
+        String parentField() {
+            return parentField;
+        }
+
+        boolean front() {
+            return front;
+        }
+
+        boolean java() {
+            return java;
+        }
+
+        boolean vo() {
+            return vo;
+        }
+
+        boolean metadata() {
+            return metadata;
+        }
+
+        boolean ddl() {
+            return ddl;
+        }
+
+        String moduleCode() {
+            return moduleCode;
+        }
+
+        String appCategory() {
+            return appCategory;
+        }
+
+        String orgType() {
+            return orgType;
+        }
+
+        String menuParent() {
+            return menuParent;
+        }
+
+        String billType() {
+            return billType;
+        }
+
+        @Override
+        public boolean equals(Object value) {
+            if (this == value) {
+                return true;
+            }
+            if (!(value instanceof Settings)) {
+                return false;
+            }
+            Settings other = (Settings) value;
+            return kind == other.kind &&
+                    layout == other.layout &&
+                    Objects.equals(module, other.module) &&
+                    Objects.equals(code, other.code) &&
+                    Objects.equals(name, other.name) &&
+                    Objects.equals(javaPackage, other.javaPackage) &&
+                    Objects.equals(codeField, other.codeField) &&
+                    Objects.equals(nameField, other.nameField) &&
+                    Objects.equals(parentField, other.parentField) &&
+                    front == other.front &&
+                    java == other.java &&
+                    vo == other.vo &&
+                    metadata == other.metadata &&
+                    ddl == other.ddl &&
+                    Objects.equals(moduleCode, other.moduleCode) &&
+                    Objects.equals(appCategory, other.appCategory) &&
+                    Objects.equals(orgType, other.orgType) &&
+                    Objects.equals(menuParent, other.menuParent) &&
+                    Objects.equals(billType, other.billType) && pc.equals(other.pc);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(kind, layout, module, code, name, javaPackage, codeField, nameField, parentField,
+                    front, java, vo, metadata, ddl, moduleCode, appCategory, orgType, menuParent, billType, pc);
+        }
+
+
+        boolean registerApp() {
+            return kind == Kind.DESKTOP && front && !appCategory.isBlank();
+        }
+    }
+
+    static final class Entity {
+        private final String area;
+        private final String table;
+        private final String primaryKey;
+        private final String voClass;
+        private final Map<String, String> columns;
+        final String id;
+        final String label;
+        final List<PageField> pageFields;
+
+        Entity(String area, String table, String primaryKey, String voClass, Map<String, String> columns,
+               String id, String label, List<PageField> pageFields) {
+            this.area = area;
+            this.table = table;
+            this.primaryKey = primaryKey;
+            this.voClass = voClass;
+            this.columns = columns;
+            this.id = id;
+            this.label = label;
+            this.pageFields = List.copyOf(pageFields);
+        }
+
+        String area() {
+            return area;
+        }
+
+        String table() {
+            return table;
+        }
+
+        String primaryKey() {
+            return primaryKey;
+        }
+
+        String voClass() {
+            return voClass;
+        }
+
+        Map<String, String> columns() {
+            return columns;
+        }
+
+        String column(String field) {
+            String actual = columns.get(field);
+            if (actual == null) {
+                throw new IllegalArgumentException("元数据中没有可使用的字段：" + field);
+            }
+            return identifier(actual);
+        }
+
+        boolean hasField(String field) {
+            return columns.containsKey(field);
+        }
+
+        String keyAttribute() {
+            return columns.entrySet().stream().filter(entry -> entry.getValue().equals(primaryKey))
+                    .map(Map.Entry::getKey).findFirst()
+                    .orElseThrow(() -> new IllegalArgumentException("请设置实体主键属性：" + area));
+        }
+    }
+
+    static final class PageField {
+        final String id;
+        final String code;
+        final String label;
+        final String dataType;
+        final int length;
+        final boolean primary;
+
+        PageField(Element field, boolean primary) {
+            id = attr(field, "id");
+            code = attr(field, "name");
+            label = BmfCanvasDocument.label(field);
+            PropertyDataTypeEnum type = PropertyDataTypeEnum.ofType(attr(field, "dataType"));
+            dataType = type == null ? "" : type.getTypeName();
+            String rawLength = attr(field, "length");
+            length = rawLength.matches("[0-9]{1,9}") ? Integer.parseInt(rawLength) : 0;
+            this.primary = primary;
+        }
+    }
+
+    final Settings settings;
+    final String component;
+    final String componentName;
+    final BmfDdlDialect dialect;
+    final LocalDateTime generatedAt = LocalDateTime.now();
+    final Entity head;
+    final List<Entity> bodies;
+    final String aggregateClass;
+    final boolean legacyRuntime;
+    BmfLcdpPlan archiveReference;
+    final Map<String, String> files = new LinkedHashMap<>();
+    final Map<String, String> extensions = new LinkedHashMap<>();
+    BmfDdlPlan ddl;
+
+    private BmfLcdpPlan(Settings settings, String component, String componentName, BmfDdlDialect dialect,
+                        Entity head, List<Entity> bodies, String aggregateClass, boolean legacyRuntime) {
+        this.settings = settings;
+        this.component = component;
+        this.componentName = componentName;
+        this.dialect = dialect;
+        this.head = head;
+        this.bodies = List.copyOf(bodies);
+        this.aggregateClass = aggregateClass;
+        this.legacyRuntime = legacyRuntime;
+    }
+
+    static BmfLcdpPlan prepare(String snapshot, Settings settings, BmfDdlDialect dialect) throws Exception {
+        return prepare(snapshot, settings, dialect, false);
+    }
+
+    static BmfLcdpPlan prepare(String snapshot, Settings settings, BmfDdlDialect dialect, boolean legacyRuntime)
+            throws Exception {
+        BmfCanvasDocument model = BmfCanvasDocument.read(snapshot);
+        Element root = model.mainEntity();
+        List<Entity> bodies = new ArrayList<>();
+        if (settings.layout() == Layout.MASTER_DETAIL) {
+            for (Element relation : model.relations()) {
+                if ("AggregationRelation".equalsIgnoreCase(relation.getName())
+                        && attr(root, "id").equals(attr(relation, "source"))) {
+                    String target = attr(relation, "target");
+                    model.nodes().stream().filter(BmfCanvasDocument::isEntity)
+                            .filter(node -> target.equals(attr(node, "id")))
+                            .map(node -> entity(model, node)).findFirst().ifPresent(bodies::add);
+                }
+            }
+            if (bodies.isEmpty()) {
+                throw new IllegalArgumentException("主从表需要在 BMF 中定义至少一条主子组合关系");
+            }
+        }
+        if (settings.kind() == Kind.MOBILE && settings.layout() != Layout.MASTER_DETAIL) {
+            throw new IllegalArgumentException("BIP 2505 移动代码定制使用主从表");
+        }
+        String component = attr(model.root(), "id");
+        String componentName = attr(model.root(), "name");
+        if (component.isBlank() || !componentName.matches("[A-Za-z0-9_]+")) {
+            throw new IllegalArgumentException("组件必须有 ID，组件名称只能包含字母、数字和下划线");
+        }
+        String aggregateClass = "";
+        Element accessor = root.element("accessor");
+        if (accessor != null && accessor.element("properties") != null) {
+            aggregateClass = accessor.element("properties").elements("property").stream()
+                    .filter(property -> "wrapclsname".equalsIgnoreCase(attr(property, "name")))
+                    .map(property -> attr(property, "value")).findFirst().orElse("");
+        }
+        if (!settings.billType().isBlank() || (settings.kind() == Kind.DESKTOP && !bodies.isEmpty() && settings.java())) {
+            BmfCanvasCodeGeneration.requireQualifiedName(aggregateClass, "单据特性的聚合 VO 类名");
+        }
+        BmfLcdpPlan plan = new BmfLcdpPlan(settings, component, componentName, dialect, entity(model, root), bodies,
+                aggregateClass, legacyRuntime);
+        if (settings.kind() == Kind.DESKTOP && !settings.pc.userDefCategory.isBlank()
+                && plan.userDefEntities().isEmpty()) {
+            throw new IllegalArgumentException("当前 BMF 的主实体和子表没有自定义项属性");
+        }
+        if (settings.kind() == Kind.REFERENCE) {
+            BmfLcdpSources.reference(plan);
+        } else {
+            BmfLcdpSources.bill(plan);
+            if (settings.kind() == Kind.DESKTOP && settings.pc.archiveReference != null && (settings.front() || settings.java())) {
+                if (settings.code().length() > 46) {
+                    throw new IllegalArgumentException("启用档案参照时，应用编码最长 46 位，参照追加 _REF 后缀");
+                }
+                Settings reference = new Settings(Kind.REFERENCE, settings.pc.archiveReference, settings.module(),
+                        settings.code() + "_REF", settings.name() + "参照", settings.javaPackage() + ".refer",
+                        settings.codeField(), settings.nameField(), settings.parentField(), settings.front(), settings.java(),
+                        false, false, false, "", "", "", "", "");
+                plan.archiveReference = prepare(snapshot, reference, dialect, legacyRuntime);
+                plan.files.putAll(plan.archiveReference.files);
+            }
+        }
+        if (settings.vo()) {
+            BmfCanvasCodeGeneration.javaFiles(model).forEach((path, source) -> plan.files.put("src/public/" + path, source));
+        }
+        if (settings.metadata()) {
+            plan.files.put("METADATA/" + settings.code() + ".bmf", snapshot);
+        }
+        if (settings.ddl()) {
+            plan.ddl = BmfCanvasCodeGeneration.ddlPlan(model, dialect);
+        }
+        return plan;
+    }
+
+    List<Entity> userDefEntities() {
+        return java.util.stream.Stream.concat(java.util.stream.Stream.of(head), bodies.stream())
+                .filter(entity -> entity.pageFields.stream().anyMatch(field -> "CUSTOM".equals(field.dataType)))
+                .collect(java.util.stream.Collectors.toList());
+    }
+
+    private static Entity entity(BmfCanvasDocument model, Element node) {
+        Map<String, String> columns = new LinkedHashMap<>();
+        List<PageField> pageFields = new ArrayList<>();
+        String primaryKey = "";
+        for (Element field : model.items(node)) {
+            String name = attr(field, "name");
+            String column = attr(field, "fieldName");
+            if (!name.isBlank() && !column.isBlank() && !BmfCanvasCodeGeneration.isLogical(field)) {
+                columns.put(name, column);
+                boolean primary = attr(node, "keyAttributeId").equals(attr(field, "id"));
+                pageFields.add(new PageField(field, primary));
+                if (primary) {
+                    primaryKey = column;
+                }
+            }
+        }
+        return new Entity(attr(node, "name"), attr(node, "tableName"), primaryKey, attr(node, "fullClassName"), columns,
+                attr(node, "id"), BmfCanvasDocument.label(node), pageFields);
+    }
+
+    static String identifier(String name) {
+        if (!name.matches("[A-Za-z][A-Za-z0-9_]*")) {
+            throw new IllegalArgumentException("无效或缺失的物理表名或字段名：" + name);
+        }
+        return name;
+    }
+}

@@ -55,6 +55,11 @@ public class RequestMappingItemProvider implements ChooseByNameItemProvider {
      */
     public static final Map<String, Map<String, NCCActionInfoVO>> ALL_ACTIONS = new ConcurrentHashMap<>(3_0000);
     /**
+     * 所有的 action 信息按类名索引, key=project getBasePath(), value={key=类全名小写，value=该类注册的信息列表} <br>
+     * 给编辑器里的内联提示按类名反查用；内层 list 会被高亮线程并发读，所以用同步 list 包了一层。
+     */
+    public static final Map<String, Map<String, List<NCCActionInfoVO>>> ALL_ACTIONS_BY_CLASS = new ConcurrentHashMap<>(3_0000);
+    /**
      * 所有的 url信息, key=project getBasePath(),value=是否已经扫描了 nchome信息
      */
     private static Map<String, AtomicBoolean> INITED_MAP = new ConcurrentHashMap<>();
@@ -88,6 +93,37 @@ public class RequestMappingItemProvider implements ChooseByNameItemProvider {
         }
 
         return project.getBasePath();
+    }
+
+    /**
+     * 按类全名查这个类注册的 action/upm 信息（给编辑器内联提示用）。 <br>
+     * 走的是 {@link #ALL_ACTIONS_BY_CLASS} 内存缓存，不扫磁盘，所以不会拖慢高亮。
+     *
+     * @param project       项目
+     * @param classFullName 类全名
+     * @return 查不到返回空 list；查到返回副本，调用方（EDT/高亮线程）可以放心遍历
+     */
+    public static List<NCCActionInfoVO> findByClass(Project project, String classFullName) {
+        if (project == null || StringUtil.isBlank(classFullName)) {
+            return Collections.emptyList();
+        }
+
+        String key = getKey(project);
+        if (key == null) {
+            return Collections.emptyList();
+        }
+
+        Map<String, List<NCCActionInfoVO>> map = ALL_ACTIONS_BY_CLASS.get(key);
+        if (CollUtil.isEmpty(map)) {
+            return Collections.emptyList();
+        }
+
+        List<NCCActionInfoVO> list = map.get(classFullName.trim().toLowerCase(Locale.ROOT));
+        if (CollUtil.isEmpty(list)) {
+            return Collections.emptyList();
+        }
+
+        return new ArrayList<>(list);
     }
 
     /**

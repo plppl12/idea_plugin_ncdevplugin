@@ -35,10 +35,12 @@ import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.jar.JarEntry;
@@ -71,6 +73,12 @@ public class NCCActionRefreshUtil {
         Module[] modules = IdeaProjectGenerateUtil.getProjectModules(project);
         if (modules == null) {
             return;
+        }
+
+        //重新扫描前先清掉本项目「按类名」的索引，避免上一次的旧数据（比如 xml 已删）残留；其他项目的数据不动
+        String projectKey = RequestMappingItemProvider.getKey(project);
+        if (projectKey != null) {
+            RequestMappingItemProvider.ALL_ACTIONS_BY_CLASS.remove(projectKey);
         }
 
         for (Module module : modules) {
@@ -357,11 +365,65 @@ public class NCCActionRefreshUtil {
     }
 
     private static void set2Cache(Project project, List<NCCActionInfoVO> vos) {
+        String pkey = RequestMappingItemProvider.getKey(project);
+        final String key = pkey == null ? "" : pkey;
         //注册到缓存里
         for (NCCActionInfoVO vo : vos) {
             //所有的 url信息, key=project getBasePath(),value={key=url完整地址，value=url信息}
-            RequestMappingItemProvider.ALL_ACTIONS.computeIfAbsent(project == null ? "" : project.getBasePath()
+            RequestMappingItemProvider.ALL_ACTIONS.computeIfAbsent(key
                     , k -> new ConcurrentHashMap<>()).put(vo.getName().toLowerCase(), vo);
+
+            //同时按类名注册一份，给编辑器里的内联提示用
+            indexByClass(key, vo);
+        }
+    }
+
+    /**
+     * 追加 xmlPath（Servlet / SpringMVC / JaxRs 的类型没有配置 xml，只能记实现类文件路径）。 <br>
+     * 老实现直接字符串相加，同一个类被扫到多次时路径会重复追加、越拼越长，
+     * 这里做去重，并用空格分隔（点击时会按空格拆成多个候选路径逐个尝试）。
+     *
+     * @param vo   action 信息
+     * @param path 要追加的路径
+     */
+    private static void appendXmlPath(NCCActionInfoVO vo, String path) {
+        if (vo == null || StrUtil.isBlank(path)) {
+            return;
+        }
+        String old = StrUtil.blankToDefault(vo.getXmlPath(), "");
+        if (StrUtil.contains(old, path)) {
+            return;
+        }
+        vo.setXmlPath(old.isEmpty() ? path : old + " " + path);
+    }
+
+    /**
+     * 把一条 action 注册进「按类名」索引。 <br>
+     * key 和 {@link RequestMappingItemProvider#ALL_ACTIONS} 一样统一用 getKey(project)，两处必须一致否则查不到。
+     *
+     * @param key 项目 key，见 {@link RequestMappingItemProvider#getKey(Project)}
+     * @param vo  action 信息
+     */
+    public static void indexByClass(String key, NCCActionInfoVO vo) {
+        if (StringUtil.isBlank(key) || vo == null || StringUtil.isBlank(vo.getClazz())) {
+            return;
+        }
+
+        List<NCCActionInfoVO> list = RequestMappingItemProvider.ALL_ACTIONS_BY_CLASS
+                .computeIfAbsent(key, k -> new ConcurrentHashMap<>())
+                .computeIfAbsent(vo.getClazz().trim().toLowerCase(Locale.ROOT)
+                        , k -> Collections.synchronizedList(new ArrayList<>()));
+
+        //同一个 类+url+xml+type 不重复加，防止多次 build 累积
+        synchronized (list) {
+            for (NCCActionInfoVO it : list) {
+                if (it.getType() == vo.getType()
+                        && StringUtil.get(it.getName()).equals(StringUtil.get(vo.getName()))
+                        && StringUtil.get(it.getXmlPath()).equals(StringUtil.get(vo.getXmlPath()))) {
+                    return;
+                }
+            }
+            list.add(vo);
         }
     }
 
@@ -543,8 +605,16 @@ public class NCCActionRefreshUtil {
                     actionInfoVOMap.put(v.getName(), v);
                 }
 
-                v.setXmlPath(v.getXmlPath() + " " + pclz.getVirtualFile().getPath());
+                appendXmlPath(v, pclz.getVirtualFile().getPath());
                 v.getNavigatables().add(clz);
+            }
+        }
+
+        //非 UPM 的 Servlet 不走 set2Cache，这里也按类名索引一份，编辑器内联提示才看得到
+        String servletKey = RequestMappingItemProvider.getKey(project);
+        if (servletKey != null) {
+            for (NCCActionInfoVO v : actionInfoVOMap.values()) {
+                indexByClass(servletKey, v);
             }
         }
     }
@@ -722,7 +792,7 @@ public class NCCActionRefreshUtil {
                     actionInfoVOMap.put(v.getName(), v);
                 }
 
-                v.setXmlPath(v.getXmlPath() + " " + ActionResultListTable.getPsiClassFile(pclz).getPath());
+                appendXmlPath(v, ActionResultListTable.getPsiClassFile(pclz).getPath());
                 v.getNavigatables().add(clz);
             }
         }
@@ -826,7 +896,7 @@ public class NCCActionRefreshUtil {
                     actionInfoVOMap.put(v.getName(), v);
                 }
 
-                v.setXmlPath(v.getXmlPath() + " " + pclz.getVirtualFile().getPath());
+                appendXmlPath(v, pclz.getVirtualFile().getPath());
                 v.getNavigatables().add(clz);
             }
         }

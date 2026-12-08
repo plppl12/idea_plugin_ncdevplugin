@@ -4,10 +4,11 @@ import cn.hutool.core.date.DateUtil;
 import cn.hutool.core.util.StrUtil;
 import cn.hutool.poi.excel.ExcelWriter;
 import com.air.nc5dev.acion.base.AbstractIdeaAction;
-import com.air.nc5dev.ui.actionurlsearch.ActionResultListTable;
+import com.air.nc5dev.editor.hints.NcTargetChooser;
 import com.air.nc5dev.util.CollUtil;
 import com.air.nc5dev.util.IdeaProjectGenerateUtil;
 import com.air.nc5dev.util.IoUtil;
+import com.air.nc5dev.util.NcProductFileIndex;
 import com.air.nc5dev.util.ProjectNCConfigUtil;
 import com.air.nc5dev.util.idea.LogUtil;
 import com.intellij.openapi.actionSystem.AnActionEvent;
@@ -51,6 +52,12 @@ public class ExportChangeCodeFilesAction extends AbstractIdeaAction {
     public static volatile Map<String, List<FileInfoDTO>> infos = new ConcurrentHashMap<>();
     public static volatile Map<String, Map<String, FileInfoDTO>> infoMap = new ConcurrentHashMap<>();
     public static volatile ReentrantReadWriteLock reentrantReadWriteLock = new ReentrantReadWriteLock();
+
+    /*** 放开所有文件类型后，导出扫描时要跳过的二进制/图片等后缀 ***/
+    private static final Set<String> SKIP_EXTS = new HashSet<>(Arrays.asList(
+            ".class", ".jar", ".zip", ".png", ".jpg", ".jpeg", ".gif", ".ico"));
+    /*** 单文件超过 2MB 跳过，避免把大资源/依赖包也扫进来 ***/
+    private static final long MAX_FILE_SIZE = 2L * 1024 * 1024;
 
     @Override
     protected void doHandler(AnActionEvent e) {
@@ -130,8 +137,13 @@ public class ExportChangeCodeFilesAction extends AbstractIdeaAction {
                                 return;
                             }
 
-                            List<File> all =
-                                    RenameHomeClassIfInProjectSrcAction.getAll(new File(sourceRoot.toNioPath().toUri()), ".java");
+                            // 放开到所有文件类型：扫描时跳过二进制/构建产物/超大文件，避免导出 excel 把 jar 也扫进来
+                            List<File> all = new ArrayList<>();
+                            try {
+                                collectFiles(new File(sourceRoot.toNioPath().toUri()), all, indicator);
+                            } catch (Throwable ignore) {
+                            }
+                            indicator.setText("处理模块:" + module.getName() + " ,待检查文件数: " + all.size());
                             for (File sourceFile : all) {
                                 if (indicator.isCanceled()) {
                                     return;
@@ -224,73 +236,137 @@ public class ExportChangeCodeFilesAction extends AbstractIdeaAction {
             , File sourceFile
             , ProgressIndicator indicator
             , String modelName) {
-        String path = sourceFile.getPath();
-        path = StrUtil.replaceChars(path, new char[]{'\\', '/', File.separatorChar}, ".");
-        String key = "src.public";
-        int i = path.indexOf(key);
-        if (i < 0) {
-            key = "src.private";
-            i = path.indexOf(key);
-        }
-        if (i < 0) {
-            key = "src.client";
-            i = path.indexOf(key);
-        }
-        if (i < 0) {
+        if (project == null || sourceFile == null) {
             return;
         }
-
-        String classFullName = path.substring(i + key.length() + 1, path.lastIndexOf('.'));
-
-        if (indicator != null) {
-            indicator.setText("开始搜索类:" + classFullName);
-        }
-
-        Collection<VirtualFile> fs = ActionResultListTable.findClass(project
-                , classFullName
-                , true
-                , false
-                , false
-        );
-
-        if (CollUtil.isEmpty(fs)) {
-            return;
-        }
-
-        String projectDir = StrUtil.replaceChars(
-                project.getBasePath()
-                , new char[]{'\\', '/', File.separatorChar}
-                , File.separator
-        );
-
-        ArrayList<VirtualFile> fs2 = new ArrayList<>();
-        for (VirtualFile f : fs) {
-            if (StrUtil.replaceChars(
-                    f.getPath()
+        try {
+            init(project);
+            // key 与 ProjectNodeDecorator/内联提示里的查询保持一致（统一分隔符）
+            String path = StrUtil.replaceChars(sourceFile.getPath()
                     , new char[]{'\\', '/', File.separatorChar}
-                    , File.separator
-            ).startsWith(projectDir)) {
-                continue;
+                    , File.separator);
+            Map<String, FileInfoDTO> cache = infoMap.get(project.getBasePath());
+            // 项目树每次重绘都会调到这里，命中缓存直接返回，避免重复扫描/搜索
+            if (cache != null && cache.containsKey(path)) {
+                return;
             }
-            fs2.add(f);
-        }
 
-        if (CollUtil.isEmpty(fs2)) {
+            // 支持所有文件类型：.java 走类名搜索，其它走路径映射
+            Collection<VirtualFile> orgins = NcProductFileIndex.findHomeCopies(project, sourceFile);
+
+            // 类名称：java 用全限定类名，其它文件用相对路径（如 client/com/x/a.js）
+            String classFullName = sourceFile.getName().toLowerCase().endsWith(".java")
+                    ? NcProductFileIndex.classFullName(sourceFile)
+                    : NcProductFileIndex.relativePath(project, sourceFile);
+            if (classFullName == null) {
+                classFullName = NcProductFileIndex.relativePath(project, sourceFile);
+            }
+            if (classFullName == null) {
+                classFullName = sourceFile.getName();
+            }
+
+            if (indicator != null) {
+                indicator.setText("开始搜索标品文件:" + classFullName);
+            }
+
+            // MD5 一致判断：只对 orgins（一般 0~3 个小文本文件）算，绝不遍历整个项目
+            Collection<VirtualFile> identical = computeIdenticalOrgins(sourceFile, orgins);
+
+            FileInfoDTO v = new FileInfoDTO()
+                    .setSourceFile(sourceFile)
+                    .setClassFullName(classFullName)
+                    .setModel(modelName)
+                    .setOrgins(orgins)
+                    .setIdenticalOrgins(identical);
+
+            // 无论是否命中都写入缓存（orgins 为空 = 已检查过、非标品），供项目树重绘直接命中
+            if (cache != null) {
+                cache.put(path, v);
+            }
+            // 只有主动扫描（reload0 传入 vs）且确实命中时才加入导出列表，
+            // 避免项目树重绘把 infos 越撑越大
+            if (vs != null && CollUtil.isNotEmpty(orgins)) {
+                vs.add(v);
+            }
+        } catch (Throwable ignore) {
+        }
+    }
+
+    /**
+     * 计算和项目文件内容完全一致的标品副本（MD5 相同）。 <br>
+     * 只遍历 orgins，数量一般 0~3 个且都是小文本文件，不会遍历项目。
+     */
+    private static Collection<VirtualFile> computeIdenticalOrgins(File sourceFile
+            , Collection<VirtualFile> orgins) {
+        List<VirtualFile> identical = new ArrayList<>();
+        if (CollUtil.isEmpty(orgins)) {
+            return identical;
+        }
+        try {
+            String srcMd5 = NcTargetChooser.md5(sourceFile);
+            if (srcMd5 == null) {
+                return identical;
+            }
+            for (VirtualFile o : orgins) {
+                if (o == null) {
+                    continue;
+                }
+                if (srcMd5.equals(NcTargetChooser.md5(o))) {
+                    identical.add(o);
+                }
+            }
+        } catch (Throwable ignore) {
+        }
+        return identical;
+    }
+
+    /**
+     * 递归收集源码根下所有文件，跳过二进制/构建产物/超大文件。
+     */
+    private static void collectFiles(File dir, List<File> out, ProgressIndicator indicator) {
+        if (dir == null || !dir.isDirectory()) {
             return;
         }
-
-        FileInfoDTO v = new FileInfoDTO()
-                .setSourceFile(sourceFile)
-                .setClassFullName(classFullName)
-                .setModel(modelName)
-                .setOrgins(fs2);
-        init(project);
-        if (vs == null) {
-            vs = infos.get(project.getBasePath());
+        File[] fs = dir.listFiles();
+        if (fs == null) {
+            return;
         }
+        for (File f : fs) {
+            if (indicator != null && indicator.isCanceled()) {
+                return;
+            }
+            if (f.isDirectory()) {
+                if (!isSkippedDir(f.getName())) {
+                    collectFiles(f, out, indicator);
+                }
+            } else if (f.isFile() && !isSkippedFile(f)) {
+                out.add(f);
+            }
+        }
+    }
 
-        vs.add(v);
-        infoMap.get(project.getBasePath()).put(v.getSourceFile().getPath(), v);
+    private static boolean isSkippedDir(String name) {
+        if (name == null) {
+            return false;
+        }
+        String n = name.toLowerCase();
+        return n.startsWith(".git")
+                || ".idea".equals(n)
+                || "target".equals(n)
+                || "out".equals(n)
+                || "build".equals(n);
+    }
+
+    private static boolean isSkippedFile(File f) {
+        String n = f.getName().toLowerCase();
+        if (n.startsWith(".git")) {
+            return true;
+        }
+        int dot = n.lastIndexOf('.');
+        if (dot >= 0 && SKIP_EXTS.contains(n.substring(dot))) {
+            return true;
+        }
+        return f.length() > MAX_FILE_SIZE;
     }
 
     @Accessors(chain = true)
@@ -300,6 +376,8 @@ public class ExportChangeCodeFilesAction extends AbstractIdeaAction {
         Collection<VirtualFile> orgins;
         String model;
         String classFullName;
+        /*** NCHOME 中与项目文件内容完全一致（MD5 相同）的标品副本 ***/
+        Collection<VirtualFile> identicalOrgins;
     }
 
     public static void init(Project project) {

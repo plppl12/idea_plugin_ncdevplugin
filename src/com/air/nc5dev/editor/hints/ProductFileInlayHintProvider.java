@@ -2,27 +2,25 @@ package com.air.nc5dev.editor.hints;
 
 import cn.hutool.core.util.StrUtil;
 import com.air.nc5dev.acion.ExportChangeCodeFilesAction;
-import com.air.nc5dev.ui.actionurlsearch.ActionResultListTable;
 import com.air.nc5dev.util.CollUtil;
 import com.intellij.codeInsight.hints.*;
 import com.intellij.codeInsight.hints.presentation.InlayPresentation;
 import com.intellij.codeInsight.hints.presentation.MouseButton;
 import com.intellij.codeInsight.hints.presentation.PresentationFactory;
-import com.intellij.lang.Language;
 import com.intellij.openapi.editor.Editor;
+import com.intellij.openapi.project.Project;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.psi.*;
-import com.intellij.ui.SimpleTextAttributes;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import javax.swing.*;
 import java.io.File;
-import java.util.Collection;
-import java.util.Map;
+import java.util.*;
 
 /**
- * 标品类  编辑器 hints超链接提示
+ * 标品类  编辑器 hints超链接提示：点击后用 IDEA 标准列表选择打开 NCHOME 里的同名文件。 <br>
+ * MD5 一致（自动部署复制过去的）在文案里明确提示，并在选择列表里排到最后。 <br>
  */
 public class ProductFileInlayHintProvider implements InlayHintsProvider<NoSettings> {
     public InlayHintsCollector getCollectorFor(@NotNull PsiFile psiFile
@@ -38,52 +36,69 @@ public class ProductFileInlayHintProvider implements InlayHintsProvider<NoSettin
         return new FactoryInlayHintsCollector(editor) {
             @Override
             public boolean collect(@NotNull PsiElement element, @NotNull Editor editor, @NotNull InlayHintsSink sink) {
-                ExportChangeCodeFilesAction.init(element.getProject());
                 VirtualFile virtualFile = null;
-                String modelName = null;
-                ExportChangeCodeFilesAction.FileInfoDTO v = null;
                 PsiElement identifier = null;
-                String className = null;
                 if (element instanceof PsiClass) {
                     PsiClass pc = (PsiClass) element;
-                    virtualFile = pc.getContainingFile().getVirtualFile();
+                    virtualFile = pc.getContainingFile() == null ? null : pc.getContainingFile().getVirtualFile();
                     identifier = pc.getNameIdentifier();
-                    modelName = "";
-                    className = pc.getName();
                 }
-                if (virtualFile != null) {
-                    ExportChangeCodeFilesAction.loadFile(editor.getProject()
+
+                final Project project = editor.getProject();
+                ExportChangeCodeFilesAction.FileInfoDTO v = null;
+                if (virtualFile != null && project != null) {
+                    ExportChangeCodeFilesAction.loadFile(project
                             , null
                             , new File(virtualFile.getPath())
                             , null
-                            , modelName);
+                            , null);
 
                     String path = StrUtil.replaceChars(virtualFile.getPath(), new char[]{'\\', '/',
                             File.separatorChar}, File.separator);
                     Map<String, ExportChangeCodeFilesAction.FileInfoDTO> m =
-                            ExportChangeCodeFilesAction.infoMap.get(editor.getProject().getBasePath());
+                            ExportChangeCodeFilesAction.infoMap.get(project.getBasePath());
                     v = m == null ? null : m.get(path);
                 }
 
-                if (v != null && identifier != null) {
-                    Collection<VirtualFile> fs = v.getOrgins();
-                    PresentationFactory factory = getFactory();
-                    String classFullName = className;
-                    // 创建文本
-                    InlayPresentation presentation = factory.text(" *标品类");
-                    // 绑定点击：MouseButton.Left 是 2021.2 引入的通用枚举
-                    InlayPresentation onClick = factory.onClick(presentation, MouseButton.Left, (event, payload) -> {
-                        // 执行你的点击逻辑
-                        System.out.println("点击了类: " + classFullName);
-                        if (CollUtil.isNotEmpty(fs)) {
-                            for (VirtualFile f : fs) {
-                                ActionResultListTable.openFile(editor.getProject(), f, 1, 1);
+                if (v != null && identifier != null && CollUtil.isNotEmpty(v.getOrgins())) {
+                    final Collection<VirtualFile> fs = v.getOrgins();
+                    final Set<String> identicalPaths = new HashSet<>();
+                    if (CollUtil.isNotEmpty(v.getIdenticalOrgins())) {
+                        for (VirtualFile f : v.getIdenticalOrgins()) {
+                            if (f != null) {
+                                identicalPaths.add(f.getPath());
                             }
                         }
+                    }
+
+                    // 存在内容完全相同的副本时，文案里明确提示「MD5一致」
+                    String hint = identicalPaths.isEmpty() ? " *标品类" : " *标品类(MD5一致)";
+                    PresentationFactory factory = getFactory();
+                    InlayPresentation presentation = factory.text(hint);
+                    // 绑定点击：多个目标用 IDEA 标准列表选择，MD5 一致的排到最后
+                    InlayPresentation onClick = factory.onClick(presentation, MouseButton.Left, (event, payload) -> {
+                        List<NcTargetChooser.Target> normal = new ArrayList<>();
+                        List<NcTargetChooser.Target> same = new ArrayList<>();
+                        for (VirtualFile f : fs) {
+                            if (f == null) {
+                                continue;
+                            }
+                            boolean isSame = identicalPaths.contains(f.getPath());
+                            String detail = f.getPath() + (isSame ? "（MD5 一致）" : "");
+                            NcTargetChooser.Target t = new NcTargetChooser.Target(f, 1, 1, f.getName(), detail);
+                            if (isSame) {
+                                same.add(t);   // MD5 一致：垫底，减少自动部署复制文件的干扰
+                            } else {
+                                normal.add(t); // 真正的标品改动排前面
+                            }
+                        }
+                        List<NcTargetChooser.Target> targets = new ArrayList<>(normal.size() + same.size());
+                        targets.addAll(normal);
+                        targets.addAll(same);
+                        NcTargetChooser.openOrChoose(project, "打开 NCHOME 中的同名文件", targets);
                         return null;
                     });
                     // 插入到类名后面
-                    // 参数：offset, relatesToPrecedingText, presentation
                     sink.addInlineElement(
                             identifier.getTextRange().getEndOffset(),
                             true,

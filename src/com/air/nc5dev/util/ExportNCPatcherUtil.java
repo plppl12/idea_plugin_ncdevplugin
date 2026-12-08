@@ -52,6 +52,7 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -81,6 +82,10 @@ public class ExportNCPatcherUtil {
      * 模块补丁输出配置文件名字
      **/
     public static final String MODULE_OUTPATCHER_CONFIG_FILENAME = "patcherconfig.properties";
+    /**
+     * 混淆源码时随机挑选删除行的随机源
+     */
+    private static final Random RANDOM = new Random();
     public static String javapCommandPath = null;
 
     public static void saveConfig(Project pro, ExportContentVO contentVO) {
@@ -431,63 +436,150 @@ public class ExportNCPatcherUtil {
     }
 
     /**
-     * 覆盖写入混淆字符串到源码文件 java和js的
+     * 混淆源码：随机删除源码文件 percent% 的行；勾选写入注释时，把原本输出的混淆注释信息追加到文件最末尾，
+     * 用 /** ... *&#47; 包裹起来。
      *
-     * @param f
+     * @param f           源码文件或源码目录
+     * @param percent     随机删除的行百分比（0~100）
+     * @param writeComment 是否把混淆注释内容写到文件末尾
      */
-    public static void reWriteSourceFile(File f) {
+    public static void reWriteSourceFile(File f, int percent, boolean writeComment) {
+        if (f == null || !f.exists()) {
+            return;
+        }
+
         if (f.isDirectory()) {
-            for (File f1 : f.listFiles()) {
-                reWriteSourceFile(f1);
-            }
-        } else {
-            String name = f.getName().toLowerCase();
-            boolean is = false;
-            ArrayList<String> ends = com.air.nc5dev.util.CollUtil.toList(".java", ".js", "_src.jar");
-            for (String end : ends) {
-                if (StringUtil.endsWith(name, end)) {
-                    is = true;
-                    break;
-                }
-            }
-            if (!is) {
+            File[] children = f.listFiles();
+            if (children == null) {
                 return;
             }
-
-            int size = 30 + new Random().nextInt(200);
-
-            String txt = "QQ:209308343@qq.com 微信:yongyourj 时间:" + V.nowDateTime();
-            String md5 = "";
-            try {
-                BasicFileAttributes attributes = Files.readAttributes(f.toPath(), BasicFileAttributes.class);
-                Date creationTime = new Date(attributes.creationTime().toMillis());
-                Date lastModifiedTime = new Date(attributes.lastModifiedTime().toMillis());
-
-                txt += "\n\n文件原始创建时间:" + V.formatDateTime(creationTime) + "\n\n"
-                        + "文件原始修改时间:" + V.formatDateTime(lastModifiedTime) + "\n\n"
-                        + "文件原始路径:" + f.getPath() + "\n\n"
-                        + "文件原始大小:" + (f.length() / 1024.00) + "kb\n\n"
-                        + "文件原始MD5:\n\n"
-                ;
-
-                md5 = MD5.create().digestHex(FileUtil.readBytes(f));
-            } catch (Throwable e) {
+            for (File f1 : children) {
+                reWriteSourceFile(f1, percent, writeComment);
             }
+            return;
+        }
 
-            for (int i = 0; i < size; i++) {
-                txt += md5 + "\n";
-            }
-
-            if (name.endsWith(".jar")) {
-                try {
-                    IoUtil.writeUtf8String2Jar(txt, f, com.air.nc5dev.util.CollUtil.toList(".java", ".js"));
-                } catch (Throwable e) {
-                }
-            } else {
-                //classess
-                FileUtil.writeUtf8String(txt, f);
+        String name = f.getName().toLowerCase();
+        boolean isSourceFile = false;
+        ArrayList<String> ends = com.air.nc5dev.util.CollUtil.toList(".java", ".js", "_src.jar");
+        for (String end : ends) {
+            if (StringUtil.endsWith(name, end)) {
+                isSourceFile = true;
+                break;
             }
         }
+        if (!isSourceFile) {
+            return;
+        }
+
+        // 不写注释时不用生成注释内容，省掉一次全文件 MD5 计算
+        String comment = writeComment ? buildObfuscateComment(f) : null;
+        if (name.endsWith(".jar")) {
+            try {
+                IoUtil.transformTextInJar(f
+                        , com.air.nc5dev.util.CollUtil.toList(".java", ".js")
+                        , txt -> obfuscateText(txt, percent, comment));
+            } catch (Throwable e) {
+                LogUtil.error("混淆源码文件失败:" + f.getPath(), e);
+            }
+        } else {
+            try {
+                // NC 前端源码默认 UTF-8、后端 .java 默认 GBK：先识别原编码，删行后按原编码写回，避免乱码。
+                SourceEncodingUtil.Text origin = SourceEncodingUtil.read(f);
+                SourceEncodingUtil.write(f, origin, obfuscateText(origin.text(), percent, comment));
+            } catch (Throwable e) {
+                LogUtil.error("混淆源码文件失败:" + f.getPath(), e);
+            }
+        }
+    }
+
+    /**
+     * 生成混淆用的注释内容（QQ、微信、时间、原始创建修改时间、原始路径、大小、MD5）
+     */
+    private static String buildObfuscateComment(File f) {
+        StringBuilder txt = new StringBuilder(4096);
+        txt.append("QQ:209308343@qq.com 微信:yongyourj 时间:").append(V.nowDateTime());
+        try {
+            BasicFileAttributes attributes = Files.readAttributes(f.toPath(), BasicFileAttributes.class);
+            Date creationTime = new Date(attributes.creationTime().toMillis());
+            Date lastModifiedTime = new Date(attributes.lastModifiedTime().toMillis());
+            String md5 = MD5.create().digestHex(FileUtil.readBytes(f));
+
+            txt.append("\n\n文件原始创建时间:").append(V.formatDateTime(creationTime))
+                    .append("\n\n文件原始修改时间:").append(V.formatDateTime(lastModifiedTime))
+                    .append("\n\n文件原始路径:").append(f.getPath())
+                    .append("\n\n文件原始大小:").append(f.length() / 1024.00).append("kb")
+                    .append("\n\n文件原始MD5:\n\n");
+
+            int size = 30 + new Random().nextInt(200);
+            for (int i = 0; i < size; i++) {
+                txt.append(md5).append('\n');
+            }
+        } catch (Throwable e) {
+            // 忽略：拿不到文件属性就只输出基础信息
+        }
+
+        return txt.toString();
+    }
+
+    /**
+     * 随机删除文本 percent% 的行；comment 不为空时在末尾追加混淆注释块
+     *
+     * @param text    原始文本
+     * @param percent 删除比例（0~100）
+     * @param comment 要追加到末尾的注释内容，null 或空表示不写注释
+     */
+    public static String obfuscateText(String text, int percent, String comment) {
+        if (text == null) {
+            text = "";
+        }
+
+        int p = Math.max(0, Math.min(100, percent));
+        List<String> lines = new ArrayList<>(Arrays.asList(text.split("\n", -1)));
+        if (!lines.isEmpty() && lines.get(lines.size() - 1).isEmpty()) {
+            // split 产生的尾部空串不是真实的一行
+            lines.remove(lines.size() - 1);
+        }
+
+        int total = lines.size();
+        int remove = (int) Math.round(total * p / 100.0);
+        // 至少保留一行，避免整文件被清空
+        if (remove > total - 1) {
+            remove = total - 1;
+        }
+
+        int commentSize = comment == null ? 0 : comment.length();
+        StringBuilder txt = new StringBuilder(text.length() + commentSize + 64);
+        if (remove <= 0) {
+            for (String line : lines) {
+                txt.append(line).append('\n');
+            }
+        } else {
+            List<Integer> indexes = new ArrayList<>(total);
+            for (int i = 0; i < total; i++) {
+                indexes.add(i);
+            }
+            // 随机挑选要删除的行
+            java.util.Collections.shuffle(indexes, RANDOM);
+            Set<Integer> removed = new HashSet<>(indexes.subList(0, remove));
+            for (int i = 0; i < total; i++) {
+                if (!removed.contains(i)) {
+                    txt.append(lines.get(i)).append('\n');
+                }
+            }
+        }
+
+        if (StringUtil.isEmpty(comment)) {
+            // 不写入注释内容：只做随机删行
+            return txt.toString();
+        }
+
+        // 之前的混淆内容整体放到文件末尾，用注释包裹
+        txt.append('\n').append("/**\n")
+                .append(comment.replace("*/", "*_/"))
+                .append("\n*/\n");
+
+        return txt.toString();
     }
 
     /**
@@ -498,7 +590,11 @@ public class ExportNCPatcherUtil {
     public static void reWriteSourceFile(ExportContentVO contentVO) {
         ArrayList<String> javas = Lists.newArrayList();
         ArrayList<String> jss = Lists.newArrayList();
-        contentVO.indicator.setText("正在覆盖写入混淆字符串到源码文件...");
+        int percent = contentVO.getObfuscateLinePercent();
+        percent = Math.max(0, Math.min(100, percent));
+        boolean writeComment = contentVO.isObfuscateWriteComment();
+        contentVO.indicator.setText("正在混淆源码文件（随机删除 " + percent + "% 的行"
+                + (writeComment ? "，并写入混淆注释" : "") + "）...");
 
         File base = new File(contentVO.getOutPath());
 
@@ -531,7 +627,7 @@ public class ExportNCPatcherUtil {
             if (!f.exists()) {
                 continue;
             }
-            reWriteSourceFile(f);
+            reWriteSourceFile(f, percent, writeComment);
         }
 
         for (String java : jss) {
@@ -539,7 +635,7 @@ public class ExportNCPatcherUtil {
             if (!f.exists()) {
                 continue;
             }
-            reWriteSourceFile(f);
+            reWriteSourceFile(f, percent, writeComment);
         }
     }
 

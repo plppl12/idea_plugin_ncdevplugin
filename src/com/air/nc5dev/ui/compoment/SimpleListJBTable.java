@@ -2,27 +2,37 @@ package com.air.nc5dev.ui.compoment;
 
 import com.air.nc5dev.util.CollUtil;
 import com.air.nc5dev.util.ReflectUtil;
+import com.air.nc5dev.util.StringUtil;
 import com.air.nc5dev.util.V;
 import com.google.common.collect.Lists;
+import com.intellij.openapi.ide.CopyPasteManager;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 import org.tangsu.mstsc.ui.BaseSimpleListTable;
 
-import javax.swing.JTable;
-import javax.swing.table.DefaultTableCellRenderer;
+import javax.swing.AbstractAction;
+import javax.swing.JComponent;
+import javax.swing.JMenuItem;
+import javax.swing.JPopupMenu;
+import javax.swing.KeyStroke;
 import javax.swing.table.DefaultTableModel;
 import javax.swing.table.JTableHeader;
 import javax.swing.table.TableColumn;
 import javax.swing.table.TableModel;
+import java.awt.Toolkit;
+import java.awt.datatransfer.StringSelection;
+import java.awt.event.ActionEvent;
+import java.awt.event.InputEvent;
+import java.awt.event.KeyEvent;
+import java.awt.event.MouseAdapter;
+import java.awt.event.MouseEvent;
 import java.io.Serializable;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
-import java.util.Enumeration;
 import java.util.List;
 import java.util.Vector;
-import java.util.stream.Collectors;
 
 /**
  * <br>
@@ -37,6 +47,12 @@ import java.util.stream.Collectors;
 public class SimpleListJBTable<T> extends BaseSimpleListTable {
     List<T> rows;
     ArrayList<MsgTableDialogColumnDTO> mcs;
+
+    /**
+     * 单元格是否允许编辑（编辑只影响界面显示，不会反写到数据对象），主要为了双击能选中文字方便复制
+     */
+    private boolean cellsEditable;
+    private boolean copyInstalled;
 
     public static <T> SimpleListJBTable<T> of(List<T> rows) {
         Object row = rows.get(0);
@@ -71,6 +87,146 @@ public class SimpleListJBTable<T> extends BaseSimpleListTable {
 
     private SimpleListJBTable(TableModel tableModel) {
         super(tableModel);
+    }
+
+    /**
+     * 让每个单元格都能编辑（双击进入编辑后可选中文字复制），并装上 Ctrl+C / 右键复制。
+     * 只改界面，不会修改 rows 里的数据。
+     *
+     * @param editable true 可编辑
+     */
+    public void setCellsEditable(boolean editable) {
+        this.cellsEditable = editable;
+        installCopySupport();
+    }
+
+    @Override
+    public boolean isCellEditable(int row, int column) {
+        if (!cellsEditable || mcs == null || column < 0 || column >= mcs.size()) {
+            return false;
+        }
+
+        // 隐藏列不参与编辑
+        return !mcs.get(column).isHide();
+    }
+
+    /**
+     * Ctrl+C 复制选中单元格，右键菜单也能复制单元格 / 整行
+     */
+    private void installCopySupport() {
+        if (copyInstalled) {
+            return;
+        }
+        copyInstalled = true;
+
+        getInputMap(JComponent.WHEN_FOCUSED)
+                .put(KeyStroke.getKeyStroke(KeyEvent.VK_C, InputEvent.CTRL_DOWN_MASK), "nc5dev.copyCells");
+        getActionMap().put("nc5dev.copyCells", new AbstractAction() {
+            @Override
+            public void actionPerformed(ActionEvent e) {
+                copySelectedCells();
+            }
+        });
+
+        addMouseListener(new MouseAdapter() {
+            @Override
+            public void mousePressed(MouseEvent e) {
+                maybeShowPopup(e);
+            }
+
+            @Override
+            public void mouseReleased(MouseEvent e) {
+                maybeShowPopup(e);
+            }
+
+            private void maybeShowPopup(MouseEvent e) {
+                if (!e.isPopupTrigger()) {
+                    return;
+                }
+                int row = rowAtPoint(e.getPoint());
+                int column = columnAtPoint(e.getPoint());
+                if (row >= 0 && column >= 0 && !isCellSelected(row, column)) {
+                    changeSelection(row, column, false, false);
+                }
+
+                JPopupMenu menu = new JPopupMenu();
+                JMenuItem cell = new JMenuItem("复制单元格");
+                cell.addActionListener(a -> copySelectedCells());
+                JMenuItem lines = new JMenuItem("复制选中行");
+                lines.addActionListener(a -> copySelectedRows());
+                menu.add(cell);
+                menu.add(lines);
+                menu.show(SimpleListJBTable.this, e.getX(), e.getY());
+            }
+        });
+    }
+
+    private void copySelectedCells() {
+        stopCellEditing();
+        int[] selectedRows = getSelectedRows();
+        int[] selectedColumns = getSelectedColumns();
+        if (selectedRows.length == 0 || selectedColumns.length == 0) {
+            return;
+        }
+
+        StringBuilder sb = new StringBuilder();
+        for (int row : selectedRows) {
+            StringBuilder line = new StringBuilder();
+            for (int column : selectedColumns) {
+                if (line.length() > 0) {
+                    line.append('\t');
+                }
+                line.append(StringUtil.getSafeString(getValueAt(row, column)));
+            }
+            sb.append(line).append('\n');
+        }
+
+        copyToClipboard(sb.toString());
+    }
+
+    private void copySelectedRows() {
+        stopCellEditing();
+        int[] selectedRows = getSelectedRows();
+        if (selectedRows.length == 0) {
+            return;
+        }
+
+        StringBuilder sb = new StringBuilder();
+        for (int row : selectedRows) {
+            StringBuilder line = new StringBuilder();
+            for (int column = 0; column < getColumnCount(); column++) {
+                if (mcs != null && column < mcs.size() && mcs.get(column).isHide()) {
+                    continue;
+                }
+                if (line.length() > 0) {
+                    line.append('\t');
+                }
+                line.append(StringUtil.getSafeString(getValueAt(row, column)));
+            }
+            sb.append(line).append('\n');
+        }
+
+        copyToClipboard(sb.toString());
+    }
+
+    private void stopCellEditing() {
+        try {
+            if (isEditing() && getCellEditor() != null) {
+                getCellEditor().stopCellEditing();
+            }
+        } catch (Throwable ignore) {
+        }
+    }
+
+    private static void copyToClipboard(String text) {
+        if (text == null || text.isEmpty()) {
+            return;
+        }
+        try {
+            CopyPasteManager.getInstance().setContents(new StringSelection(text));
+        } catch (Throwable e) {
+            Toolkit.getDefaultToolkit().getSystemClipboard().setContents(new StringSelection(text), null);
+        }
     }
 
     public String getSelectKey() {
@@ -131,11 +287,6 @@ public class SimpleListJBTable<T> extends BaseSimpleListTable {
         header.setResizingColumn(null);
     }
 
-    @Override
-    public boolean editCellAt(int row, int column) {
-        return true;
-    }
-
     @Data
     @AllArgsConstructor
     @NoArgsConstructor
@@ -178,26 +329,22 @@ public class SimpleListJBTable<T> extends BaseSimpleListTable {
          * @return
          */
         boolean hide;
-
         /**
          * 可编辑
          *
          * @return
          */
         boolean editbale;
-
         /**
          * 列位置， 越小越优先
          *
          * @return
          */
         int sort = 1000;
-
         /**
          * 列宽度
          */
         Integer width;
-
         /**
          * 类型
          *

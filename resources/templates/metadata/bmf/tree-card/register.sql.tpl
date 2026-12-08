@@ -1,0 +1,8 @@
+/*[- 树卡参照注册语句。使用标准 INSERT，文本值由当前数据库方言转换。
+-]*/INSERT INTO BD_REFINFO (
+    CODE, DR, ISNEEDPARA, ISSPECIALREF, METADATATYPENAME, MODULENAME, NAME, PARA1, PARA2,
+    PARA3, PK_REFINFO, REFCLASS, REFSYSTEM, REFTYPE, RESERV1, RESERV2, RESERV3, RESID, RESIDPATH, TS, WHEREPART
+) VALUES (
+    [(${code})], 0, NULL, NULL, NULL, [(${module})], [(${name})], NULL, NULL,
+    NULL, [(${refId})], [(${referenceClass})], NULL, 1, NULL, NULL, NULL, [(${name})], 'ref', '2013-10-05 22:57:13', NULL
+);

@@ -5,29 +5,24 @@ import cn.hutool.core.io.FileUtil;
 import cn.hutool.core.util.StrUtil;
 import com.air.nc5dev.acion.base.AbstractIdeaAction;
 import com.air.nc5dev.util.CollUtil;
-import com.air.nc5dev.util.IoUtil;
 import com.air.nc5dev.util.ProjectNCConfigUtil;
 import com.air.nc5dev.util.StringUtil;
-import com.air.nc5dev.util.V;
 import com.air.nc5dev.util.XmlUtil;
 import com.air.nc5dev.util.idea.LogUtil;
 import com.air.nc5dev.util.idea.ProjectUtil;
 import com.air.nc5dev.vo.UpmFileVO;
 import com.air.nc5dev.vo.meta.ComponentAggVO;
+import com.intellij.codeInsight.daemon.DaemonCodeAnalyzer;
 import com.intellij.openapi.actionSystem.AnActionEvent;
 import com.intellij.openapi.actionSystem.CommonDataKeys;
-import com.intellij.openapi.editor.Editor;
-import com.intellij.openapi.fileEditor.FileDocumentManager;
-import com.intellij.openapi.fileEditor.FileEditorManager;
 import com.intellij.openapi.progress.ProgressIndicator;
 import com.intellij.openapi.progress.ProgressManager;
 import com.intellij.openapi.progress.Task;
 import com.intellij.openapi.project.Project;
-import com.intellij.openapi.vfs.VirtualFile;
+import com.intellij.openapi.util.Disposer;
 import com.intellij.psi.PsiClass;
 import com.intellij.psi.PsiElement;
 import com.intellij.psi.impl.compiled.ClsClassImpl;
-import com.intellij.psi.impl.compiled.ClsElementImpl;
 import com.intellij.psi.impl.source.PsiClassImpl;
 import com.intellij.psi.impl.source.PsiJavaFileBaseImpl;
 import org.jetbrains.annotations.NotNull;
@@ -36,9 +31,17 @@ import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 
 import java.io.File;
+import java.io.IOException;
+import java.nio.file.FileVisitResult;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -49,59 +52,108 @@ public class OpenIntefaceInNCHOMEUpmFileAction extends AbstractIdeaAction {
      * key= 项目， value=( key=接口类名， value=upm文件路径描述 )
      */
     public static Map<Project, Map<String, Set<UpmFileVO>>> CACHE = new ConcurrentHashMap<>();
+    /**
+     * 已经完整扫描过一次 NCHOME 的项目，避免重复全量扫描
+     */
+    public static final Set<Project> INITIALIZED = Collections.newSetFromMap(new ConcurrentHashMap<>());
+
+    public static void scanOnProjectOpen(Project project) {
+        Disposer.register(project, () -> {
+            INITIALIZED.remove(project);
+            CACHE.remove(project);
+        });
+        new Task.Backgroundable(project, "扫描 NCHOME 和项目中的 UPM 配置", true) {
+            @Override
+            public void run(@NotNull ProgressIndicator indicator) {
+                init(indicator, project);
+            }
+
+            @Override
+            public void onSuccess() {
+                if (!project.isDisposed()) {
+                    DaemonCodeAnalyzer.getInstance(project).restart();
+                }
+            }
+        }.queue();
+    }
 
     @Override
     protected void doHandler(AnActionEvent e) {
         Collection<String> clzs = getSelectedFile(e);
+        if (CollUtil.isEmpty(clzs)) {
+            LogUtil.infoAndHide("没有选中 Java 类/接口，无法查找它在 NCHOME 中的 upm 配置。");
+            return;
+        }
 
-        Task.Backgroundable backgroundable = new Task.Backgroundable(e.getProject(), "正在搜索...请耐心等待(第一次搜索会初始化扫描HOME中文件" +
-                "...初始化只会运行一次)") {
+        openUpmOf(e.getProject(), clzs);
+    }
+
+    /**
+     * 后台搜索并打开指定类的 upm / aop 配置（菜单和编辑器里的行号图标都走这里）。 <br>
+     * 第一次调用会扫描 NCHOME/modules 下的 upm/xml/aop 文件，之后直接读缓存。
+     */
+    public static void openUpmOf(@Nullable final Project project,
+                                 @NotNull final Collection<String> classNames) {
+        if (project == null || project.isDisposed() || CollUtil.isEmpty(classNames)) {
+            return;
+        }
+
+        final boolean firstTime = !isInitialized(project);
+        String title = firstTime
+                ? "正在搜索 upm 配置...第一次会扫描 NCHOME 中的 upm/xml/aop 文件（只扫描一次）"
+                : "正在搜索 upm 配置...";
+
+        Task.Backgroundable backgroundable = new Task.Backgroundable(project, title) {
             @Override
             public void run(@NotNull ProgressIndicator indicator) {
-                try {
-                    CACHE.putIfAbsent(e.getProject(), new ConcurrentHashMap<>());
-                    Map<String, Set<UpmFileVO>> map = CACHE.get(e.getProject());
-                    if (map.isEmpty()) {
-                        init(indicator, e.getProject());
+                init(indicator, project);
+                if (indicator.isCanceled()) {
+                    return;
+                }
+                for (String clz : classNames) {
+                    if (indicator.isCanceled()) {
+                        return;
                     }
+                    indicator.setText("正在打开类的upm等配置文件:" + clz);
+                    doOpen(project, CACHE.get(project), indicator, clz);
+                }
+            }
 
-                    indicator.setText("搜索项目文件中...");
-                    List<File> xmls = V.get(IoUtil.getAllFiles(
-                            new File(e.getProject().getBasePath())
-                            , true
-                            , f -> f.isFile() || (
-                                    !(
-                                            f.getName().equalsIgnoreCase(".idea")
-                                                    || f.getName().equalsIgnoreCase(".git")
-                                                    || f.getName().equalsIgnoreCase(".settings")
-                                                    || f.getName().equalsIgnoreCase(".svn")
-                                    )
-                                            && f.getParentFile().getName().equals("META-INF")
-                            )
-                            , ".upm", ".xml", ".aop"), new ArrayList<>());
-                    for (File xml : xmls) {
-                        if (indicator.isCanceled()) {
-                            return;
-                        }
-
-                        read2CacheNoError(xml.getParentFile().getParentFile().getName(), xml, indicator,
-                                e.getProject());
-                    }
-
-                    for (String clz : clzs) {
-                        if (indicator.isCanceled()) {
-                            return;
-                        }
-                        indicator.setText("正在打开类的upm等配置文件:" + clz);
-                        doOpen(e.getProject(), map, indicator, clz);
-                    }
-                } finally {
+            @Override
+            public void onSuccess() {
+                if (firstTime && !project.isDisposed()) {
+                    // 缓存第一次建好，刷新编辑器里的行号图标
+                    DaemonCodeAnalyzer.getInstance(project).restart();
                 }
             }
         };
         backgroundable.setCancelText("停止任务");
         backgroundable.setCancelTooltipText("停止这个任务");
         ProgressManager.getInstance().run(backgroundable);
+    }
+
+    /**
+     * 从缓存里取某个类（全限定名）对应的 upm 配置；没有就返回空集合。编辑器行号图标用。
+     */
+    @NotNull
+    public static Set<UpmFileVO> findInCache(@Nullable Project project, @Nullable String className) {
+        if (project == null || className == null) {
+            return Collections.emptySet();
+        }
+        Map<String, Set<UpmFileVO>> map = CACHE.get(project);
+        if (CollUtil.isEmpty(map)) {
+            return Collections.emptySet();
+        }
+        Set<UpmFileVO> vos = map.get(className);
+        if (CollUtil.isEmpty(vos)) {
+            return Collections.emptySet();
+        }
+        // 复制一份，避免界面线程遍历时被后台线程改动
+        return new LinkedHashSet<>(vos);
+    }
+
+    public static boolean isInitialized(@Nullable Project project) {
+        return project != null && INITIALIZED.contains(project);
     }
 
     public static void doOpen(Project project, Map<String, Set<UpmFileVO>> map
@@ -126,38 +178,38 @@ public class OpenIntefaceInNCHOMEUpmFileAction extends AbstractIdeaAction {
     }
 
     public static void init(ProgressIndicator indicator, Project project) {
-        CACHE.putIfAbsent(project, new ConcurrentHashMap<>());
-        Map<String, Set<UpmFileVO>> map = CACHE.get(project);
+        var map = CACHE.computeIfAbsent(project, ignored -> new ConcurrentHashMap<>());
+        synchronized (map) {
+            if (isInitialized(project) || project.isDisposed()) {
+                return;
+            }
+            scanHome(indicator, project);
+            scanProjectFiles(indicator, project);
+            if (indicator.isCanceled() || project.isDisposed()) {
+                map.clear();
+            } else {
+                INITIALIZED.add(project);
+            }
+        }
+    }
 
-        if (indicator.isCanceled()) {
-            map.clear();
+    private static void scanHome(ProgressIndicator indicator, Project project) {
+        String path = ProjectNCConfigUtil.getNCHomePath(project);
+        if (StringUtil.isBlank(path)) {
             return;
         }
-
-        File home = new File(ProjectNCConfigUtil.getNCHomePath(project));
-        if (!home.isDirectory()) {
-            return;
-        }
-
-        indicator.setText("搜索NCHOME中:" + home.getPath());
+        File home = new File(path);
         File modules = new File(home, "modules");
-        if (!modules.isDirectory()) {
-            return;
-        }
-
         File[] fs = modules.listFiles();
         if (CollUtil.isEmpty(fs)) {
             return;
         }
-
-
         for (File f : fs) {
             indicator.setText("搜索NCHOME的模块中:" + f.getPath());
             if (!f.isDirectory()) {
                 continue;
             }
             if (indicator.isCanceled()) {
-                map.clear();
                 return;
             }
 
@@ -173,7 +225,6 @@ public class OpenIntefaceInNCHOMEUpmFileAction extends AbstractIdeaAction {
 
             for (File mf : mfs) {
                 if (indicator.isCanceled()) {
-                    map.clear();
                     return;
                 }
 
@@ -188,6 +239,55 @@ public class OpenIntefaceInNCHOMEUpmFileAction extends AbstractIdeaAction {
 
                 read2CacheNoError(f.getName(), mf, indicator, project);
             }
+        }
+    }
+
+    private static void scanProjectFiles(ProgressIndicator indicator, Project project) {
+        String basePath = project.getBasePath();
+        if (basePath == null || indicator.isCanceled()) {
+            return;
+        }
+        indicator.setText("扫描项目中的 UPM 配置");
+        Set<String> ignoredDirs = Set.of(".idea", ".git", ".settings", ".svn", "node_modules", "out", "target");
+        try {
+            Files.walkFileTree(Path.of(basePath), new SimpleFileVisitor<Path>() {
+                @Override
+                public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
+                    if (indicator.isCanceled() || project.isDisposed()) {
+                        return FileVisitResult.TERMINATE;
+                    }
+                    return ignoredDirs.contains(dir.getFileName().toString())
+                            ? FileVisitResult.SKIP_SUBTREE : FileVisitResult.CONTINUE;
+                }
+
+                @Override
+                public FileVisitResult visitFile(Path path, BasicFileAttributes attrs) {
+                    if (indicator.isCanceled() || project.isDisposed()) {
+                        return FileVisitResult.TERMINATE;
+                    }
+                    String filename = path.getFileName().toString().toLowerCase(java.util.Locale.ROOT);
+                    Path parent = path.getParent();
+                    Path metadata = parent;
+                    while (metadata != null && metadata.getFileName() != null
+                            && !"META-INF".equalsIgnoreCase(metadata.getFileName().toString())) {
+                        metadata = metadata.getParent();
+                    }
+                    if (attrs.isRegularFile() && (StrUtil.endWithAny(filename, ".upm", ".aop")
+                            || (metadata != null && filename.endsWith(".xml")))) {
+                        Path module = metadata == null ? parent : metadata.getParent();
+                        String name = module == null || module.getFileName() == null ? "" : module.getFileName().toString();
+                        read2CacheNoError(name, path.toFile(), indicator, project);
+                    }
+                    return FileVisitResult.CONTINUE;
+                }
+
+                @Override
+                public FileVisitResult visitFileFailed(Path path, IOException error) {
+                    return FileVisitResult.CONTINUE;
+                }
+            });
+        } catch (IOException error) {
+            LogUtil.error(error.getMessage(), error);
         }
     }
 

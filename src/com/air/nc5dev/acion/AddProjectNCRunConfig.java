@@ -3,7 +3,6 @@ package com.air.nc5dev.acion;
 import com.air.nc5dev.acion.base.AbstractIdeaAction;
 import com.air.nc5dev.util.IdeaProjectGenerateUtil;
 import com.air.nc5dev.util.ProjectNCConfigUtil;
-import com.air.nc5dev.util.idea.LogUtil;
 import com.air.nc5dev.util.idea.ProjectUtil;
 import com.intellij.openapi.actionSystem.AnActionEvent;
 
@@ -18,8 +17,7 @@ public class AddProjectNCRunConfig extends AbstractIdeaAction {
             return;
         }
 
-        IdeaProjectGenerateUtil.generateSrcDir(e.getProject());
-        IdeaProjectGenerateUtil.generateRunMenu(e.getProject());
-        LogUtil.info("生成运行配置 操作成功完成");
+        // 建目录、写配置文件、部署到 NC HOME 都在后台线程跑，界面显示进度条不卡死
+        IdeaProjectGenerateUtil.generateRunMenuWithProgress(e.getProject());
     }
 }

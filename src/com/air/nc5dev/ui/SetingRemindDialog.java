@@ -2,6 +2,8 @@ package com.air.nc5dev.ui;
 
 import cn.hutool.core.util.StrUtil;
 import com.air.nc5dev.util.RemindUtil;
+import com.air.nc5dev.util.StringUtil;
+import com.air.nc5dev.util.idea.LogUtil;
 import com.intellij.openapi.actionSystem.AnActionEvent;
 import com.intellij.openapi.ui.DialogWrapper;
 import com.intellij.openapi.ui.ValidationInfo;
@@ -85,6 +87,9 @@ public class SetingRemindDialog
         long time = duration();
 
         String title = setingRemindPanel.textArea_title.getText();
+        if (StringUtil.isEmpty(title)) {
+            title = "起来走走吧!";
+        }
         String msg = StrUtil.replace(setingRemindPanel.textArea_msg.getText()
                 , "${minutes}"
                 , timeUnit.toMinutes(time) + ""
@@ -97,10 +102,21 @@ public class SetingRemindDialog
                 , "${seconds}"
                 , timeUnit.toSeconds(time) + ""
         );
+        if (StringUtil.isEmpty(msg)) {
+            msg = "你已经坐了很久了，起来走走吧！";
+        }
 
-        RemindUtil.add(setingRemindPanel.comboBox_type.getSelectedIndex() == 0, time, timeUnit, title, msg);
+        boolean loop = setingRemindPanel.comboBox_type.getSelectedIndex() == 0;
+        boolean replaced = RemindUtil.isRunning();
+        String unitText = String.valueOf(setingRemindPanel.comboBox_timeUnit.getSelectedItem());
 
-        dispose();
+        RemindUtil.add(loop, time, timeUnit, title, msg);
+
+        // 设置完给个明确反馈，不然用户不知道到底设置上了没有
+        LogUtil.infoAndHide("久坐提醒已设置：" + (loop ? "每隔 " + time + " " + unitText + "提醒一次"
+                : time + " " + unitText + " 后提醒一次")
+                + (replaced ? "（已覆盖之前的提醒）" : "")
+                + "，随时可以用「清空定时提醒」取消。");
     }
 
     @Nullable

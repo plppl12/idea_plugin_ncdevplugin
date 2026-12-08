@@ -346,9 +346,13 @@ public abstract class AbstractContentSearchImpl implements IFileContentSearch {
                                          ExportContentVO contentVO) {
         List<File> fs = new ArrayList<>();
         List<ModuleJarLayout> layouts = ModuleJarLayout.enabled(NcVersionEnum.isNCCOrBIP(contentVO.ncVersion));
+        // public/private 源码都不导出时，不再生成 _src.jar，避免补丁里残留空源码包
+        // Skip the source jar when neither public nor private source is exported.
+        boolean withSrcJar = contentVO.isExportPublicSource() || contentVO.isExportPrivateSource();
         for (ModuleJarLayout layout : layouts) {
             fs.addAll(compressJar(layout.classesDirectory(moduleHomeDir),
-                    layout.libraryDirectory(moduleHomeDir), layout.archiveName(moduleHomeDir), manifest));
+                    layout.libraryDirectory(moduleHomeDir), layout.archiveName(moduleHomeDir), manifest,
+                    withSrcJar));
         }
         if (compressEndDeleteClass) {
             for (ModuleJarLayout layout : layouts) {
@@ -371,6 +375,15 @@ public abstract class AbstractContentSearchImpl implements IFileContentSearch {
      * @Param [dir, outDir, jarName,manifest] 要打包的文件，要输出到的文件夹，jar文件名（注意，源码会自动加_src后缀），manifest
      */
     public static List<File> compressJar(File dir, File outDir, String jarName, File manifest) {
+        return compressJar(dir, outDir, jarName, manifest, true);
+    }
+
+    /**
+     * 打包成jar文件   <br>
+     *
+     * @param withSrcJar 是否同时生成 _src.jar 源码包
+     */
+    public static List<File> compressJar(File dir, File outDir, String jarName, File manifest, boolean withSrcJar) {
         try {
             if (dir.listFiles() == null
                     || dir.listFiles().length < 1
@@ -383,8 +396,12 @@ public abstract class AbstractContentSearchImpl implements IFileContentSearch {
             Manifest maniFest = getManiFest(manifest, dir.getName());
 
             File jarFile = new File(outDir, jarName + ".jar");
-            File jarSrcFile = new File(outDir, jarName + "_src.jar");
             IoUtil.makeJar(dir, jarFile, maniFest, new String[]{".java"});
+            if (!withSrcJar) {
+                return CollUtil.toList(jarFile);
+            }
+
+            File jarSrcFile = new File(outDir, jarName + "_src.jar");
             IoUtil.makeJar(dir, jarSrcFile, maniFest, new String[]{".class"});
             return CollUtil.toList(jarFile, jarSrcFile);
         } catch (Exception e) {

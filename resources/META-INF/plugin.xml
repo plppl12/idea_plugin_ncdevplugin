@@ -1,7 +1,7 @@
 <idea-plugin>
     <id>com.air.nc5dev.tool.plugin.nc5devtool</id>
     <name>Yonyou NC Dev Tool</name>
-    <version>v5.0.0</version>
+    <version>v5.2.2</version>
     <vendor email="209308343@qq.com" url="https://gitee.com/yhlx/idea_plugin_nc5devplugin">Air 209308043@qq.com
         微信:yongyourj 欢迎外包联系
     </vendor>
@@ -246,6 +246,17 @@
                 text="生成set方法" description="Setter With Comment">
             <!--            <add-to-group group-id="GenerateGroup" anchor="last"/>-->
         </action>
+
+        <!-- 编辑器右键：带注释的 get/set 和 serialVersionUID，必须能在编辑器里直接用 -->
+        <group id="nc5devCodeGenerate" text="NC 代码生成" popup="true"
+               description="生成带注释的 getter/setter 以及 serialVersionUID">
+            <reference ref="GenerateGetSetAction"/>
+            <reference ref="GenerateGetAction"/>
+            <reference ref="GenerateSetAction"/>
+            <separator/>
+            <reference ref="SerializeGenerator"/>
+            <add-to-group group-id="EditorPopupMenu" anchor="last"/>
+        </group>
         <action id="NCCodeCheckAction" class="com.air.nc5dev.acion.NCCodeCheckAction"
                 text="立即运行NC代码检查" description="检查代码是否符合最低NC规范要求">
         </action>
@@ -538,20 +549,36 @@
                 text="元数据设计" description="打开 BMF 元数据画板">
             <add-to-group group-id="ProjectViewPopupMenu" anchor="first"/>
         </action>
+        <action id="nc5dev.meta.OpenBpfDesigner" class="com.air.nc5dev.editor.bpf.BpfFileActions$OpenDesigner"
+                text="元数据业务组件设计" description="打开 BPF 业务组件画板">
+            <add-to-group group-id="ProjectViewPopupMenu" anchor="first"/>
+        </action>
+        <action id="nc5dev.meta.DuplicateBpf" class="com.air.nc5dev.editor.bpf.BpfFileActions$Duplicate"
+                text="复制 BPF 文件…" description="从当前 BPF 创建独立的业务组件">
+            <add-to-group group-id="ProjectViewPopupMenu" anchor="after" relative-to-action="nc5dev.meta.OpenBpfDesigner"/>
+        </action>
 
     </actions>
 
     <!-- 在 IDE 显式保存和关闭事件中处理内存草稿。
          Handle in-memory drafts on explicit IDE save and close events. -->
     <applicationListeners>
-        <listener class="com.air.nc5dev.editor.bmf.BmfFileEditorProvider$ManualSave"
+        <listener class="com.air.nc5dev.editor.bmf.canvas.BmfFileEditorProvider$ManualSave"
                   topic="com.intellij.openapi.actionSystem.ex.AnActionListener"/>
-        <listener class="com.air.nc5dev.editor.bmf.BmfFileEditorProvider$UnsavedCloseGuard"
+        <listener class="com.air.nc5dev.editor.bmf.canvas.BmfFileEditorProvider$UnsavedCloseGuard"
+                  topic="com.intellij.openapi.project.ProjectManagerListener"/>
+        <listener class="com.air.nc5dev.editor.bpf.BpfFileEditorProvider$ManualSave"
+                  topic="com.intellij.openapi.actionSystem.ex.AnActionListener"/>
+        <listener class="com.air.nc5dev.editor.bpf.BpfFileEditorProvider$UnsavedCloseGuard"
                   topic="com.intellij.openapi.project.ProjectManagerListener"/>
     </applicationListeners>
     <projectListeners>
-        <listener class="com.air.nc5dev.editor.bmf.BmfFileEditorProvider$UnsavedCloseGuard"
+        <listener class="com.air.nc5dev.editor.bmf.canvas.BmfFileEditorProvider$UnsavedCloseGuard"
                   topic="com.intellij.openapi.fileEditor.FileEditorManagerListener$Before"/>
+        <listener class="com.air.nc5dev.editor.bpf.BpfFileEditorProvider$UnsavedCloseGuard"
+                  topic="com.intellij.openapi.fileEditor.FileEditorManagerListener$Before"/>
+        <listener class="com.air.nc5dev.editor.bpf.BpfFileEditorProvider$UnsavedCloseGuard"
+                  topic="com.intellij.openapi.fileEditor.FileEditorManagerListener"/>
     </projectListeners>
 
     <!-- 已经使用打开项目后初始化监听的方式   <application-components>
@@ -564,13 +591,21 @@
     <extensions defaultExtensionNs="com.intellij">
         <!-- 注册 BMF 画板并保留 XML 文件类型，让双击入口和源码编辑共存。
              Register the BMF canvas and keep XML as the file language so double-click and source editing coexist. -->
-        <fileEditorProvider implementation="com.air.nc5dev.editor.bmf.BmfFileEditorProvider"/>
-        <fileEditorProvider implementation="com.air.nc5dev.editor.bmf.BmfXmlViewFileEditorProvider"/>
-        <editorTabTitleProvider implementation="com.air.nc5dev.editor.bmf.BmfFileEditorProvider$UnsavedTabTitle"/>
-        <projectViewNodeDecorator implementation="com.air.nc5dev.editor.bmf.BmfProjectViewVersions"/>
-        <projectService serviceImplementation="com.air.nc5dev.editor.bmf.BmfProjectViewVersions$Queue"/>
+        <fileEditorProvider implementation="com.air.nc5dev.editor.bmf.canvas.BmfFileEditorProvider"/>
+        <fileEditorProvider implementation="com.air.nc5dev.editor.bmf.canvas.BmfXmlViewFileEditorProvider"/>
+        <editorTabTitleProvider
+                implementation="com.air.nc5dev.editor.bmf.canvas.BmfFileEditorProvider$UnsavedTabTitle"/>
+        <projectViewNodeDecorator implementation="com.air.nc5dev.editor.bmf.database.BmfProjectViewVersions"/>
+        <projectService serviceImplementation="com.air.nc5dev.editor.bmf.database.BmfProjectViewVersions$Queue"/>
         <fileType name="NC BMF" language="XML" extensions="bmf" fieldName="INSTANCE"
                   implementationClass="com.air.nc5dev.editor.bmf.languageinfo.BmfMDPFileType"/>
+
+        <!-- BPF 元数据画板：最小追加，不改动上方 BMF 注册。 -->
+        <fileType name="NC BPF" language="XML" extensions="bpf" fieldName="INSTANCE"
+                  implementationClass="com.air.nc5dev.editor.bpf.BpfFileType"/>
+        <fileEditorProvider implementation="com.air.nc5dev.editor.bpf.BpfFileEditorProvider"/>
+        <fileEditorProvider implementation="com.air.nc5dev.editor.bpf.BpfXmlViewFileEditorProvider"/>
+        <editorTabTitleProvider implementation="com.air.nc5dev.editor.bpf.BpfFileEditorProvider$UnsavedTabTitle"/>
 
         <!-- 日志输出窗口服务注册 -->
         <projectService serviceInterface="com.air.nc5dev.service.ui.IMeassgeConsole"
@@ -697,6 +732,15 @@
         <!--        java文件编辑器 类名显示一个 超链接-->
         <codeInsight.inlayProvider language="JAVA"
                                    implementationClass="com.air.nc5dev.editor.hints.ProductFileInlayHintProvider"/>
+        <!-- 类名后面的「UPM」图标：显示 NCHOME 中配置的实现类，点击直接打开 upm/aop 配置文件 -->
+        <codeInsight.inlayProvider language="JAVA"
+                                   implementationClass="com.air.nc5dev.editor.hints.NcUpmInlayHintProvider"/>
+        <!-- 类名后面的 Action/URL 提示：显示注册的 URL 和功能名，点击跳到注册 xml -->
+        <codeInsight.inlayProvider language="JAVA"
+                                   implementationClass="com.air.nc5dev.editor.hints.NcActionInlayHintProvider"/>
+        <!-- 行号槽上的「UPM」图标（inlay 提示被关掉时也能用） -->
+        <codeInsight.lineMarkerProvider language="JAVA"
+                                        implementationClass="com.air.nc5dev.editor.linemarker.NcUpmLineMarkerProvider"/>
     </extensions>
 
     <depends optional="true">com.jetbrains.restClient</depends>
@@ -709,11 +753,32 @@
     <depends optional="true">com.intellij.modules.git</depends> <!-- 如果使用了 git4idea 包 -->
 
     <description><![CDATA[
-      <p>Yonyou U8Cloud, NC5 NC6 NCCloud YonBip and other series of software development tools</p>
+    <p>Chinese: </p>
+                请我喝一杯咖啡支持插件继续更新和修复: <br>
+           <img src="https://gitee.com/yhlx/idea_plugin_nc5devplugin/raw/master/bak/skm.png" width="300" height="300" ></img>
+         <ul>
         <p>English:
           请我喝一杯咖啡支持插件继续更新和修复: <br>
           <img src="https://gitee.com/yhlx/idea_plugin_nc5devplugin/raw/master/bak/skm.png" width="300" height="300" ></img>
         </p>
+
+      <p>Yonyou U8Cloud, NC5 NC6 NCCloud YonBip and other series of software development tools</p>
+        <p><b>What's new</b></p>
+        <ul>
+            <li>BPF business interface designer with linked canvas and XML views. Edit operations, interfaces, methods, parameters, and associations. Ctrl+S validates and saves the draft.</li>
+            <li>NC65 Swing node generation from BMF for single-table and master-detail pages, Java services, UPM/BPF files, and registration SQL.</li>
+            <li>NCC / YonBIP React code generation from BMF for desktop pages, reference selectors, and mobile pages. Preview and export source code, configuration, and registration SQL.</li>
+            <li>BMF metadata checks, database comparison, and DDL generation for creating tables and updating columns.</li>
+            <li>BMF/BPF metadata publishing with SQL preview, copy, and execution. Detects Oracle, SQL Server, PostgreSQL, DM, Kingbase, and MySQL dialects from the selected data source.</li>
+        </ul>
+        <p><b>主要新增功能</b></p>
+        <ul>
+            <li>BPF 业务接口设计。画板和 XML 视图共用草稿，可编辑业务操作、操作接口、方法、参数及关联，Ctrl+S 校验并保存。</li>
+            <li>NC65 Swing 节点生成。根据 BMF 生成单表或主子表页面、Java 服务、UPM/BPF 配置和注册 SQL。</li>
+            <li>NCC / YonBIP 高级版 React 轻量端代码生成。支持代码定制、参照生成和移动代码定制，可预览和导出源码、配置及注册 SQL。</li>
+            <li>BMF 元数据体检、数据库差异对比，以及建表和增量字段变更 SQL 生成。</li>
+            <li>BMF/BPF 多数据库元数据发布。支持预览、复制或执行 SQL，并按所选数据源识别 Oracle、SQL Server、PostgreSQL、达梦、人大金仓和 MySQL 方言。</li>
+        </ul>
           <ul>
             <li>First time opening project - Required steps:</li>
                 <li>1. Tools -> Configure NC HOME.</li>
@@ -723,10 +788,6 @@
                 <li>5. Select Use Module path to set the output path of test class and non-test class respectively.</li>
         </ul>
 
-        <p>Chinese: </p>
-                请我喝一杯咖啡支持插件继续更新和修复: <br>
-           <img src="https://gitee.com/yhlx/idea_plugin_nc5devplugin/raw/master/bak/skm.png" width="300" height="300" ></img>
-         <ul>
               <li>第一次打开项目-必须步骤：</li>
                     <li>1. Tools -> 配置NC HOME   进行NC HOME配置！ </li>
                     <li>2. Tools -> 更新NC 库依赖 执行依赖更新! (第一步如果自动配置了 就不用再点，如果切换了home或者home里代码文件变动了 要在点一下更新)</li>

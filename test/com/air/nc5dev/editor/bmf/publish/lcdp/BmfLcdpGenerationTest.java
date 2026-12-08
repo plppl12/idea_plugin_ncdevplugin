@@ -1,0 +1,406 @@
+package com.air.nc5dev.editor.bmf.publish.lcdp;
+
+import com.air.nc5dev.editor.bmf.ddl.BmfDdlDialect;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.lang.reflect.Proxy;
+import java.util.Comparator;
+import java.util.Map;
+
+import static com.air.nc5dev.editor.bmf.BmfTestSupport.*;
+
+final class BmfLcdpGenerationTest {
+    private static final String MODEL = String.join("\n",
+                "<component id=\"component-1\" name=\"sample\" namespace=\"sample\" mainEntity=\"head\">",
+                "  <celllist>",
+                "    <entity id=\"head\" name=\"header\" tableName=\"sample_head\" keyAttributeId=\"pk\"",
+                "            fullClassName=\"nc.vo.sample.HeadVO\">",
+                "      <attributelist>",
+                "        <attribute id=\"pk\" name=\"pk_head\" fieldName=\"pk_head\"/>",
+                "        <attribute id=\"code\" name=\"code\" fieldName=\"vcode\"/>",
+                "        <attribute id=\"name\" name=\"name\" fieldName=\"vname\"/>",
+                "        <attribute id=\"pid\" name=\"pid\" fieldName=\"pk_parent\"/>",
+                "        <attribute id=\"state\" name=\"enablestate\" fieldName=\"enablestate\" dataType=\"BS000010000100001004\"/>",
+                "        <attribute id=\"group\" name=\"pk_group\" fieldName=\"pk_group\"/>",
+                "        <attribute id=\"def\" name=\"vdef1\" fieldName=\"vdef1\" dataType=\"BS000010000100001056\"/>",
+                "      </attributelist>",
+                "      <accessor><properties><property name=\"wrapclsname\" value=\"nc.vo.sample.AggSampleVO\"/></properties></accessor>",
+                "    </entity>",
+                "    <entity id=\"body\" name=\"detail\" tableName=\"sample_body\" keyAttributeId=\"bpk\"",
+                "            fullClassName=\"nc.vo.sample.BodyVO\">",
+                "      <attributelist><attribute id=\"bpk\" name=\"pk_body\" fieldName=\"pk_body\"/></attributelist>",
+                "    </entity>",
+                "  </celllist>",
+                "  <connectlist><AggregationRelation source=\"head\" target=\"body\"/></connectlist>",
+                "</component>",
+                "");
+
+    public static void main(String[] args) throws Exception {
+        var pc = BmfLcdpPlan.prepare(MODEL, settings(BmfLcdpPlan.Kind.DESKTOP, BmfLcdpPlan.Layout.MASTER_DETAIL),
+                BmfDdlDialect.ORACLE);
+        var grid = BmfLcdpPlan.prepare(MODEL, settings(BmfLcdpPlan.Kind.DESKTOP, BmfLcdpPlan.Layout.GRID),
+                BmfDdlDialect.ORACLE);
+        var treeGrid = BmfLcdpPlan.prepare(MODEL, settings(BmfLcdpPlan.Kind.DESKTOP, BmfLcdpPlan.Layout.TREE_GRID),
+                BmfDdlDialect.ORACLE);
+        var treeCard = BmfLcdpPlan.prepare(MODEL, settings(BmfLcdpPlan.Kind.DESKTOP, BmfLcdpPlan.Layout.TREE_CARD),
+                BmfDdlDialect.ORACLE);
+        var mobile = BmfLcdpPlan.prepare(MODEL, settings(BmfLcdpPlan.Kind.MOBILE, BmfLcdpPlan.Layout.MASTER_DETAIL),
+                BmfDdlDialect.ORACLE);
+        var reference = BmfLcdpPlan.prepare(MODEL, settings(BmfLcdpPlan.Kind.REFERENCE, BmfLcdpPlan.Layout.TREE_GRID),
+                BmfDdlDialect.ORACLE);
+        run("PC binds head, detail and editable-list callbacks", () -> {
+            assertContains("head callback", file(pc, "main/index.js"), "onAfterEvent: headAfterEvent");
+            assertContains("detail callback", file(pc, "main/index.js"), "onAfterEvent: bodyAfterEvent");
+            assertContains("list callback", file(grid, "main/index.js"), "onAfterEvent: listAfterEvent");
+            assertContains("uses stable row identity", file(pc, "afterEdit.js"), "indexes.get(row.rowid)");
+            assertContains("checks request revision", file(pc, "afterEdit.js"), "revision.get(page) === token");
+            assertContains("uses stable rowid for native card updates", file(pc, "afterEdit.js"), "setValByKeyAndRowId(area, row.rowid");
+            assertContains("navigation invalidates outstanding edits", file(pc, "main/index.js"), "invalidateAfterEdit(this.props)");
+            assertContains("registered head Action", file(pc, "config/action/HeadAfterEditAction.xml"),
+                    "sample.DEMO1.HeadAfterEditAction");
+            assertContains("registered body authorization", file(pc, "config/authorize/BodyAfterEditAction.xml"),
+                    "sample.DEMO1.BodyAfterEditAction");
+            assertContains("event DTO is generated under the VO package", file(pc, "nc/vo/sample/dto/HeadEventDTO.java"),
+                    "package nc.vo.sample.dto;");
+            assertContains("Action deserializes the typed DTO", file(pc, "AfterEditSupport.java"),
+                    "JSON.parseObject(request.read(), HeadEventDTO.class)");
+            assertNotContains("no JSONObject in Action support", file(pc, "AfterEditSupport.java"), "JSONObject");
+            assertContains("editable-list Action", file(grid, "ListAfterEditAction.java"), "request, \"list\"");
+        });
+        run("PC list and card load use separate actions, while tree pages register a tree action", () -> {
+            assertContains("main list binds the row double-click", file(pc, "main/index.js"), "onRowDoubleClick:");
+            assertContains("double-click reads native flat records as well as wrapped rows", file(pc, "main/index.js"),
+                    "record.values || record.value || record");
+            assertContains("master detail requests its aggregate", file(pc, "LoadPcBillAction.java"),
+                    "queryBillOfVOByPK(nc.vo.sample.AggSampleVO.class");
+            assertContains("list performs the platform permission check", file(pc, "ListPcBillAction.java"),
+                    "checkDataPermission(APP_CODE");
+            assertTrue("plain grid has no tree Action",
+                    grid.files.keySet().stream().noneMatch(path -> path.endsWith("LoadPcTreeAction.java")));
+            assertContains("tree table requests children of the selected node", file(treeGrid, "ListPcBillAction.java"),
+                    "pk_parent");
+            assertContains("tree card uses the selected node", file(treeCard, "main/index.js"), "const cardOnly = true");
+            assertContains("tree Action returns parent keys", file(treeCard, "LoadPcTreeAction.java"),
+                    "row.getAttributeValue(\"pid\")");
+        });
+        run("Mobile binds events through pageModel", () ->
+                assertContains("mobile callback bindings", file(mobile, "mobile_sample/sample/DEMO1/card/index.js"),
+                        "pageModel.component.setAttribute(attributes)"));
+        run("Tree-grid produces both NC reference Actions and escapes the registration label", () -> {
+            assertContains("tree Action parent field", file(reference, "TreeRefAction.java"), "pk_parent");
+            assertContains("grid Action code field", file(reference, "GridRefAction.java"), "vcode");
+            assertContains("tree endpoint", file(reference, "refer/index.js"), "TreeRefAction.do");
+            assertContains("registration literal", BmfLcdpPublish.registrationSql(reference), "'Demo O''R'");
+        });
+        run("Desktop registration uses the same page code as the generated page", () -> {
+            var registered = BmfLcdpPlan.prepare(MODEL, new BmfLcdpPlan.Settings(
+                    BmfLcdpPlan.Kind.DESKTOP, BmfLcdpPlan.Layout.MASTER_DETAIL, "sample", "DEMO1", "Demo O'R",
+                    "nccloud.web.sample.demo", "", "", "", true, true, false, false, false,
+                    "1088", "GROUP123", "GLOBLE00000000000000", "PARENT08", "",
+                    new BmfLcdpPlan.PcOptions(BmfLcdpPlan.FunctionType.MANAGEMENT, "MENU09", "独立菜单名称")),
+                    BmfDdlDialect.POSTGRESQL);
+            String sql = BmfLcdpPublish.registrationSql(registered);
+            assertContains("registered application", sql, "INSERT INTO sm_appregister");
+            assertContains("registered default page", sql, "INSERT INTO sm_apppage");
+            assertContains("registered page template", sql, "INSERT INTO pub_page_templet");
+            assertContains("registered list used by the React entry", sql, "code = 'header_list'");
+            assertContains("registered table for the child entity", sql, "code = 'detail'");
+            assertContains("registered BMF attributes", sql, "INSERT INTO pub_form_property");
+            assertContains("registered menu", sql, "INSERT INTO sm_appmenuitem");
+            assertContains("menu can differ from the application", sql, "menuitemcode = 'MENU09'");
+            assertContains("registers the selected function type", sql, "funtype = 1");
+            assertContains("matches front page code", sql, "'" + BmfLcdpSources.pageCode(registered) + "'");
+            assertContains("matches front path", sql, "/nccloud/resources/sample/sample/DEMO1/main/index.html");
+        });
+        var bill = BmfLcdpPlan.prepare(MODEL, new BmfLcdpPlan.Settings(
+                BmfLcdpPlan.Kind.DESKTOP, BmfLcdpPlan.Layout.MASTER_DETAIL, "sample", "DEMO1", "单据案例",
+                "nccloud.web.sample.demo", "", "", "", true, true, true, false, false,
+                "", "", "", "", "20", new BmfLcdpPlan.PcOptions(BmfLcdpPlan.FunctionType.BUSINESS,
+                        "", "", true, true)), BmfDdlDialect.ORACLE);
+        var legacy = BmfLcdpPlan.prepare(MODEL, bill.settings, BmfDdlDialect.ORACLE, true);
+        var featured = BmfLcdpPlan.prepare(MODEL, new BmfLcdpPlan.Settings(
+                BmfLcdpPlan.Kind.DESKTOP, BmfLcdpPlan.Layout.MASTER_DETAIL, "sample", "DEMOFEATURES", "单据定制",
+                "nccloud.web.sample.features", "code", "name", "pid", true, true, true, false, false,
+                "1088", "GROUP123", "GLOBLE00000000000000", "PARENT08", "20",
+                new BmfLcdpPlan.PcOptions(BmfLcdpPlan.FunctionType.BUSINESS, "", "", true, true, true, true, true,
+                        BmfLcdpPlan.Layout.TREE_GRID, true, true, "DEFCATEGORY", true)),
+                BmfDdlDialect.ORACLE);
+        run("PC options bind list detail, reports and approval to the corresponding runtime dependencies", () -> {
+            String front = file(featured, "main/index.js");
+            assertContains("list selection loads child details", front, "selectedChange: this.loadListDetails");
+            assertContains("child query ignores stale responses", front, "revision === this.detailRequest");
+            assertContains("list and card render their configured reports", front, "'card_embed' : 'list_embed'");
+            assertContains("approval retries the original operation with assignment", front,
+                    "this.flow(assignment.operation, { ...assignment.input, assign })");
+            assertContains("registers native workflow dependencies", file(featured, "main/config.json"),
+                    "uap/common/components/approvalTrans");
+            assertContains("registers the native report external", file(featured, "main/config.json"),
+                    "\"embedGraphic\": \"embedGraphic\"");
+            assertContains("filters buttons returned by the platform", front, "this.state.allowedButtons.has(code)");
+            assertContains("registers the application buttons", BmfLcdpPublish.registrationSql(featured),
+                    "INSERT INTO sm_appbutnregister");
+            assertContains("registers the approval detail button", BmfLcdpPublish.registrationSql(featured), "'ApproveDetail'");
+            assertContains("archive reference generates the requested tree-grid", file(featured, "refer/index.js"),
+                    "refType: 'gridTree'");
+            assertContains("registers the generated archive reference", BmfLcdpPublish.registrationSql(featured), "'DEMOFEATURES_REF'");
+            assertContains("persists only the archive status column", file(featured, "EnableArchiveAction.java"),
+                    "new String[]{STATUS_FIELD}");
+            assertContains("archive status action rejects stale selections", file(featured, "DisableArchiveAction.java"),
+                    "input.ts.equals");
+            assertContains("registers the enable archive button", BmfLcdpPublish.registrationSql(featured), "'Enable'");
+            assertContains("registers the native rule", BmfLcdpPublish.registrationSql(featured), "INSERT INTO pub_bcr_rulebase");
+            assertContains("registers the serial component", BmfLcdpPublish.registrationSql(featured), "BillCodePureDigitalSNGenerator");
+            assertContains("registers the selected definition group", BmfLcdpPublish.registrationSql(featured),
+                    "parent_id = 'DEFCATEGORY'");
+            assertContains("binds the custom group to the BMF entity", BmfLcdpPublish.registrationSql(featured),
+                    "INSERT INTO bd_userdefruleref");
+            assertContains("renders the native custom property type", BmfLcdpPublish.registrationSql(featured), "datatype = 56");
+            String numbering = file(featured, "BillNumbering.java");
+            assertContains("only unnumbered new bills take a number", numbering, "currentCode != null");
+            assertContains("uses the platform number allocator", numbering, "getBillCode_RequiresNew(\"DEMOFEATURES\"");
+            assertContains("releases a number on failure", numbering, "manager.commitWhileFailed()");
+            assertNotContains("unselected number rule is absent", file(bill, "BillActionSupport.java"), "BillNumbering");
+            String api = file(featured, "BillOpenApiResource.java");
+            assertContains("native OpenAPI resource declaration", file(featured, "sample_DEMOFEATURES.rest"),
+                    "nccloud.web.sample.features.BillOpenApiResource");
+            assertContains("OpenAPI keeps BPF and numbering on save", api, "BillNumbering.save(bill, value -> process(\"SAVEBASE\"");
+            assertContains("OpenAPI prevents changes to undeclared fields", api, "known.size() != values.size()");
+            assertContains("OpenAPI checks ownership of child rows", api, "existing.remove(entry.pk)");
+            assertContains("OpenAPI scopes bill lookup to the calling group", api,
+                    "currentGroup().equals(bill.getParentVO().getAttributeValue(\"pk_group\"))");
+            assertNotContains("unselected features are omitted", file(bill, "main/index.js"), "loadListDetails =");
+        });
+        run("Early NCC uses the native Action interface when the code platform base class is absent", () -> {
+            assertContains("legacy list action", file(legacy, "ListPcBillAction.java"), "extends LegacyPageAction");
+            assertContains("legacy save action", file(legacy, "SaveBillAction.java"), "extends LegacyPageAction");
+            assertContains("native print action", file(legacy, "PrintBillAction.java"), "extends AbstractPrintAction");
+            assertContains("native action interface", file(legacy, "LegacyPageAction.java"), "implements ICommonAction");
+        });
+        run("Bill-feature actions use SAVEBASE and SAVE through PF", () -> {
+            String support = file(bill, "BillActionSupport.java");
+            assertContains("uses configured bill type", support, "BILL_TYPE = \"20\"");
+            assertContains("new and changed bills save through SAVEBASE", support, "SAVE = \"SAVEBASE\"");
+            assertContains("submit uses the registered workflow action", support, "SUBMIT = \"SAVE\"");
+            assertContains("withdraws using the default action", support, "WITHDRAW = \"UNSAVE\"");
+            assertContains("approves using the registered action", support, "APPROVE = \"APPROVE\"");
+            assertContains("unapproves using the registered action", support, "UNAPPROVE = \"UNAPPROVE\"");
+            assertNotContains("omits optional revise and discard actions", support, "SAVEREVISE");
+            assertNotContains("omits optional revise and discard actions", support, "REVISEDELETE");
+            assertNotContains("omits optional revise and discard actions", support, "DISCARD");
+            assertContains("uses PF dispatch", support, "ServiceLocator.find(IPFBusiAction.class).processAction");
+            assertContains("submit reloads the saved aggregate", support, "queryBillOfVOByPK");
+            assertContains("submit checks stale clients", support, "item.getValue().equals(timestamp.toString())");
+            assertContains("save maps request into an aggregate", file(bill, "SaveBillAction.java"),
+                    "fromExtBillCard(param.getBillCard())");
+            assertContains("submit Action registered", file(bill, "config/authorize/SubmitBillAction.xml"),
+                    "sample.DEMO1.SubmitBillAction");
+            assertEquals("authorization uses the wildcard and keeps the app code as a comment", String.join("\n",
+                        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+                        "<authorizes>",
+                        "    <authorize>",
+                        "        <appcode>*</appcode> <!-- DEMO1 -->",
+                        "        <actions>",
+                        "            <action>sample.DEMO1.ApproveBillAction</action>",
+                        "        </actions>",
+                        "    </authorize>",
+                        "</authorizes>",
+                        ""), file(bill, "config/authorize/ApproveBillAction.xml"));
+            assertContains("Action definition is indented", file(bill, "config/action/ApproveBillAction.xml"),
+                    "<actions>\n    <action>\n        <name>sample.DEMO1.ApproveBillAction</name>");
+            assertContains("frontend calls the generated submit API", file(bill, "billActions.js"), "SubmitBillAction.do");
+            assertContains("attachments use the platform uploader", file(bill, "main/index.js"),
+                    "uap/common/components/NCUploader");
+            assertContains("attachment dependency is exported", file(bill, "main/config.json"),
+                    "uap/common/components/NCUploader");
+            assertContains("printing uses the platform print Action", file(bill, "PrintBillAction.java"),
+                    "extends AbstractPrintAction");
+            assertContains("printing supplies a metadata data source", file(bill, "PrintService.java"),
+                    "implements IMetaDataDataSource");
+            assertTrue("other pages do not include unchecked printing",
+                    pc.files.keySet().stream().noneMatch(path -> path.endsWith("PrintBillAction.java")));
+            assertTrue("reference templates have no PF support",
+                    reference.files.keySet().stream().noneMatch(path -> path.endsWith("BillActionSupport.java")));
+        });
+        run("All supported databases use standard registration DML", () -> {
+            for (BmfDdlDialect dialect : BmfDdlDialect.values()) {
+                var plan = BmfLcdpPlan.prepare(MODEL,
+                        settings(BmfLcdpPlan.Kind.REFERENCE, BmfLcdpPlan.Layout.TREE_GRID), dialect);
+                String sql = BmfLcdpPublish.registrationSql(plan);
+                assertContains(dialect.label(), sql, "UPDATE bd_refinfo");
+                assertContains(dialect.label(), sql, "INSERT INTO bd_refinfo");
+                assertNotContains(dialect.label(), sql, "TO_CHAR(SYSDATE");
+                assertEquals(dialect.label(), dialect == BmfDdlDialect.ORACLE || dialect == BmfDdlDialect.DM,
+                        sql.contains("FROM dual"));
+                var pcFeaturePlan = BmfLcdpPlan.prepare(MODEL, featured.settings, dialect);
+                String pcSql = BmfLcdpPublish.registrationSql(pcFeaturePlan);
+                assertContains(dialect.label(), pcSql, "INSERT INTO pub_bcr_elem");
+                assertContains(dialect.label(), pcSql, "INSERT INTO bd_userdefruleref");
+                assertEquals(dialect.label(), dialect == BmfDdlDialect.ORACLE || dialect == BmfDdlDialect.DM,
+                        pcSql.contains("FROM dual"));
+            }
+        });
+        run("Standard DML is repeatable and transactionally reversible", () -> {
+            var plan = BmfLcdpPlan.prepare(MODEL, reference.settings, BmfDdlDialect.POSTGRESQL);
+            try (var connection = java.sql.DriverManager.getConnection("jdbc:sqlite::memory:");
+                 var statement = connection.createStatement()) {
+                statement.execute(String.join("\n",
+                            "CREATE TABLE bd_refinfo (",
+                            "    pk_refinfo varchar(20) PRIMARY KEY, code varchar(50), name varchar(50),",
+                            "    modulename varchar(50), refpath varchar(255), reftype integer,",
+                            "    istreelazyload char(1), resid varchar(50), dr integer, ts char(19)",
+                            ")",
+                            ""));
+                connection.setAutoCommit(false);
+                for (String sql : BmfLcdpPublish.registrationStatements(plan)) {
+                    statement.executeUpdate(sql);
+                }
+                connection.commit();
+                for (String sql : BmfLcdpPublish.registrationStatements(plan)) {
+                    statement.executeUpdate(sql);
+                }
+                statement.executeUpdate("UPDATE bd_refinfo SET name = 'uncommitted'");
+                connection.rollback();
+                try (var rows = statement.executeQuery("SELECT name FROM bd_refinfo")) {
+                    assertTrue("registration exists", rows.next());
+                    assertEquals("rollback restored original name", "Demo O'R", rows.getString(1));
+                    assertTrue("no duplicate registration", !rows.next());
+                }
+                statement.executeUpdate("INSERT INTO bd_refinfo (pk_refinfo, code) VALUES ('other', 'unrelated')");
+                connection.commit();
+                for (String sql : BmfLcdpPublish.deletionSql(plan).split("\n")) {
+                    if (sql.startsWith("DELETE FROM ")) {
+                        statement.executeUpdate(sql);
+                    }
+                }
+                try (var rows = statement.executeQuery("SELECT code FROM bd_refinfo")) {
+                    assertTrue("only the generated record was deleted", rows.next());
+                    assertEquals("unrelated registration retained", "unrelated", rows.getString(1));
+                    assertTrue("generated record removed", !rows.next());
+                }
+                connection.rollback();
+            }
+        });
+        run("Reads the selected official PC history JSON without changing the database", () -> {
+            try (var connection = java.sql.DriverManager.getConnection("jdbc:sqlite::memory:");
+                 var ddl = connection.createStatement()) {
+                ddl.execute("CREATE TABLE cfy_history (pk_history varchar(20), componentid varchar(50), history_data BLOB, dr integer)");
+                try (var insert = connection.prepareStatement("INSERT INTO cfy_history VALUES (?, ?, ?, 0)")) {
+                    insert.setString(1, "history1");
+                    insert.setString(2, featured.component);
+                    insert.setBytes(3, "{\"base_config\":{\"appname\":\"示例\"},\"unknown\":true}"
+                            .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    insert.executeUpdate();
+                }
+                String history = BmfLcdpPublish.officialDesktopHistoryConfig(connection, featured.component, "history1");
+                assertContains("preserves Chinese labels", history, "示例");
+                assertContains("preserves unknown keys in the JSON viewer", history, "\"unknown\"");
+                try {
+                    BmfLcdpPublish.officialDesktopHistoryConfig(connection, "other-component", "history1");
+                    throw new AssertionError("expected the history to be scoped to the selected component");
+                } catch (java.sql.SQLException expected) {
+                    assertContains("other components are excluded", expected.getMessage(), "发布记录");
+                }
+            }
+        });
+        run("Reads application category and parent menu for a new application based on a published one", () -> {
+            try (var connection = java.sql.DriverManager.getConnection("jdbc:sqlite::memory:");
+                 var sql = connection.createStatement()) {
+                sql.execute("CREATE TABLE sm_appregister (pk_appregister TEXT, code TEXT, name TEXT, own_module TEXT, "
+                        + "parent_id TEXT, orgtypecode TEXT, funtype INTEGER, mdid TEXT, apptype INTEGER, dr INTEGER)");
+                sql.execute("CREATE TABLE sm_appmenuitem (appid TEXT, parentcode TEXT, dr INTEGER)");
+                sql.execute("INSERT INTO sm_appregister VALUES ('pk', 'DEMO1', '请购单', '3000', 'category', 'org', 1, "
+                        + "'component-1', 1, 0)");
+                sql.execute("INSERT INTO sm_appmenuitem VALUES ('pk', 'PARENT01', 0)");
+                var existing = BmfLcdpPublish.publishedApplication(connection, "component-1", "demo1");
+                assertEquals("base application name", "请购单", existing.name);
+                assertEquals("function type", BmfLcdpPlan.FunctionType.MANAGEMENT, existing.functionType);
+                assertEquals("single parent menu", "PARENT01", existing.menuParent);
+                sql.execute("INSERT INTO sm_appmenuitem VALUES ('pk', 'PARENT02', 0)");
+                assertEquals("multiple parents leave the choice blank", null,
+                        BmfLcdpPublish.publishedApplication(connection, "component-1", "demo1").menuParent);
+            }
+        });
+        run("Offline publishing preserves custom rules and reloads module history", () -> {
+            Path root = Files.createTempDirectory("lcdp-test-").toRealPath();
+            try {
+                Path frontend = Files.createDirectory(root.resolve("frontend"));
+                var first = BmfLcdpPublish.publish(root, frontend, reference, null, false,
+                        progress());
+                assertEquals("module script parent", root.resolve("script"), first.getParent());
+                assertTrue("timestamp within module", first.getFileName().toString().matches("[0-9]{14}"));
+                assertTrue("registration SQL was exported", Files.isRegularFile(first.resolve("02-register.sql")));
+                assertTrue("reference source is written under the frontend root",
+                        Files.isRegularFile(frontend.resolve(BmfLcdpSources.frontRoot(reference) + "index.js")));
+                var records = BmfLcdpPublish.history(root, BmfLcdpPlan.Kind.REFERENCE, reference.component);
+                assertEquals("restores options", reference.settings, records.get(0).settings());
+                assertEquals("no database execution", "待执行", records.get(0).state());
+                String extension = pc.extensions.keySet().stream().filter(path -> path.endsWith("afterEditRules.js"))
+                        .findFirst().orElseThrow();
+                Path custom = root.resolve(extension);
+                Files.createDirectories(custom.getParent());
+                Files.writeString(custom, "export const rules = 'kept';");
+                BmfLcdpPublish.publish(root, root, pc, null, true, progress());
+                assertEquals("keeps extension", "export const rules = 'kept';", Files.readString(custom));
+                assertEquals("history is separated by kind", 1,
+                        BmfLcdpPublish.history(root, BmfLcdpPlan.Kind.DESKTOP, pc.component).size());
+                assertTrue("history is separated by component",
+                        BmfLcdpPublish.history(root, BmfLcdpPlan.Kind.DESKTOP, "other-component").isEmpty());
+                Path featureRun = BmfLcdpPublish.publish(root, frontend, featured, null, false, progress());
+                assertEquals("restores selected PC plugins", featured.settings,
+                        BmfLcdpPublish.history(root, BmfLcdpPlan.Kind.DESKTOP, featured.component).get(0).settings());
+                assertContains("exports buttons with the page template", Files.readString(featureRun.resolve("02-register.sql")),
+                        "INSERT INTO sm_appbutnregister");
+            } finally {
+                try (var paths = Files.walk(root)) {
+                    for (Path path : paths.sorted(Comparator.reverseOrder()).collect(java.util.stream.Collectors.toList())) {
+                        Files.delete(path);
+                    }
+                }
+            }
+        });
+        if (args.length == 1) {
+            dump(Path.of(args[0]).resolve("desktop"), pc);
+            dump(Path.of(args[0]).resolve("grid"), grid);
+            dump(Path.of(args[0]).resolve("treeGrid"), treeGrid);
+            dump(Path.of(args[0]).resolve("treeCard"), treeCard);
+            dump(Path.of(args[0]).resolve("reference"), reference);
+            dump(Path.of(args[0]).resolve("mobile"), mobile);
+            dump(Path.of(args[0]).resolve("bill"), bill);
+            dump(Path.of(args[0]).resolve("legacy"), legacy);
+            dump(Path.of(args[0]).resolve("featured"), featured);
+            dump(Path.of(args[0]).resolve("featured-legacy"),
+                    BmfLcdpPlan.prepare(MODEL, featured.settings, BmfDdlDialect.ORACLE, true));
+        }
+    }
+
+    private static BmfLcdpPlan.Settings settings(BmfLcdpPlan.Kind kind, BmfLcdpPlan.Layout layout) {
+        return new BmfLcdpPlan.Settings(kind, layout, "sample", "DEMO1", "Demo O'R", "nccloud.web.sample.demo",
+                "code", "name", "pid", true, true, false, false, false, "", "", "", "", "");
+    }
+
+    private static com.intellij.openapi.progress.ProgressIndicator progress() {
+        Class<com.intellij.openapi.progress.ProgressIndicator> type = com.intellij.openapi.progress.ProgressIndicator.class;
+        return type.cast(Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[]{type},
+                (proxy, method, args) -> null));
+    }
+
+    private static String file(BmfLcdpPlan plan, String suffix) {
+        return plan.files.entrySet().stream().filter(entry -> entry.getKey().endsWith(suffix))
+                .map(Map.Entry::getValue).findFirst().orElseThrow();
+    }
+
+    private static void dump(Path root, BmfLcdpPlan plan) throws Exception {
+        for (var files : java.util.List.of(plan.files, plan.extensions)) {
+            for (var file : files.entrySet()) {
+                Path target = root.resolve(file.getKey());
+                Files.createDirectories(target.getParent());
+                Files.writeString(target, file.getValue());
+            }
+        }
+        String registrations = BmfLcdpPublish.registrationSql(plan);
+        if (!registrations.isBlank()) {
+            Files.writeString(root.resolve("02-register.sql"), registrations);
+        }
+    }
+}

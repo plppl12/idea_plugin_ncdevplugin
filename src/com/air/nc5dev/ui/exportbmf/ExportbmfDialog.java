@@ -42,7 +42,6 @@ import org.jetbrains.annotations.Nullable;
 import javax.swing.DefaultComboBoxModel;
 import javax.swing.JButton;
 import javax.swing.JComponent;
-import javax.swing.JFileChooser;
 import javax.swing.JScrollPane;
 import javax.swing.table.DefaultTableModel;
 import java.awt.event.ActionEvent;
@@ -320,13 +319,12 @@ public class ExportbmfDialog extends DialogWrapper {
         // Start the directory chooser in the folder selected in the Project tree when invoked from there.
         File start = defaultExportDir != null && defaultExportDir.isDirectory()
                 ? defaultExportDir : new File(getProject().getBasePath());
-        JFileChooser chooser = new JFileChooser(start);
-        chooser.setFileSelectionMode(JFileChooser.DIRECTORIES_ONLY);
-        chooser.setDialogTitle("选择元数据导出目录");
-        if (chooser.showSaveDialog(contentPane) != JFileChooser.APPROVE_OPTION) {
+        java.nio.file.Path chosen = com.air.nc5dev.util.FilePickUtil.chooseDirectory(contentPane,
+                "选择元数据导出目录", start);
+        if (chosen == null) {
             return;
         }
-        File destination = chooser.getSelectedFile();
+        File destination = chosen.toFile();
         ConnectionUtil.initDataSourceClass(source, project, contentPane);
         List<SearchComponentVO> selection = new ArrayList<>(components);
         ProgressManager.getInstance().run(new Task.Backgroundable(project, "正在导出元数据", true) {

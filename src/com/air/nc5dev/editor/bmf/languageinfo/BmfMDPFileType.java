@@ -35,6 +35,12 @@ public class BmfMDPFileType extends LanguageFileType {
 
     @NotNull
     @Override
+    public String getDisplayName() {
+        return getName();
+    }
+
+    @NotNull
+    @Override
     public String getDescription() {
         return "NC bmf元数据文件";
     }

@@ -8,16 +8,15 @@ import com.air.nc5dev.util.NCPropXmlUtil;
 import com.air.nc5dev.util.ProjectNCConfigUtil;
 import com.air.nc5dev.util.idea.LogUtil;
 import com.air.nc5dev.vo.NCDataSourceVO;
-import com.google.common.base.Joiner;
 import com.intellij.openapi.actionSystem.AnActionEvent;
-import com.intellij.openapi.ui.Messages;
 
+import java.awt.Dimension;
 import java.io.IOException;
-import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 显示home里配置的NC的用户和密码列表
+ * 显示home里配置的NC的用户和密码列表 <br>
+ * 表格每个单元格都可以编辑（双击进入编辑可选中文字），并支持 Ctrl+C / 右键复制，方便把密码拿走用。
  *
  * @Author 唐粟 Email: 209308343@qq.com
  * @Description
@@ -33,25 +32,11 @@ public class ShowNCDBUserListAction extends AbstractIdeaAction {
             return;
         }
 
-        /*final ArrayList<String> list = new ArrayList<>(100);
-        ds.forEach(d -> {
-            String line = String.format("数据源: %s,数据库: %s, 用户: %s, 密码: %s"
-                    , d.getDataSourceName(), d.getDatabaseType(), d.getUser()
-                    , d.getPassword()
-            );
-            list.add(line);
-        });
+        SimpleListJBTable<NCDataSourceVO> table = SimpleListJBTable.of(ds);
+        // 只让界面可编辑（不会回写数据），双击即可选中单元格里的文字复制；Ctrl+C / 右键也能复制
+        table.setCellsEditable(true);
+        table.setPreferredScrollableViewportSize(new Dimension(1100, 420));
 
-        final StringBuilder stringBuilder = new StringBuilder(10000);
-        list.forEach(pid -> {
-            stringBuilder.append(pid).append("\n");
-        });
-
-        LogUtil.debug(Joiner.on("\n").skipNulls().join(list));
-        Messages.showInfoMessage(stringBuilder.toString(), "数据源列表:");*/
-
-        new SimpleDialog(e.getProject(), "数据源列表"
-                , SimpleListJBTable.of(ds)
-        ).show();
+        new SimpleDialog(e.getProject(), "数据源和密码列表（单元格可直接编辑、可复制）", table).show();
     }
 }

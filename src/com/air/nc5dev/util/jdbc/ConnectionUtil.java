@@ -58,18 +58,28 @@ public class ConnectionUtil {
             Class.forName("oracle.jdbc.OracleDriver");
         }
 
+        return getConn(ds, ds.getDatabaseUrl().trim(), new Properties());
+    }
+
+    /** 使用当前连接的驱动属性，保留 NC HOME 数据源的密码兼容处理。 */
+    public static Connection getConn(NCDataSourceVO ds, String url, Properties options) throws SQLException {
+        Properties properties = new Properties();
+        properties.putAll(options);
+        if (ds.getUser() != null) properties.setProperty("user", ds.getUser());
+        if (ds.getPassword() != null) properties.setProperty("password", ds.getPassword());
         try {
-            return DriverManager.getConnection(ds.getDatabaseUrl().trim(), ds.getUser(), ds.getPassword());
-        } catch (SQLException e) {
-            // 只有存在原始密文时才尝试旧版解密回退，临时连接失败时保留原始 JDBC 异常。
-            // Retry with legacy decryption only when encrypted credentials exist, preserving the JDBC error for
-            // temporary connections.
-            if (StringUtils.isBlank(ds.getPasswordOrgin())) {
-                throw e;
+            return DriverManager.getConnection(url, properties);
+        } catch (SQLException error) {
+            if (StringUtils.isBlank(ds.getPasswordOrgin())) throw error;
+            String decrypted = AESEncode.decrypt(ds.getPasswordOrgin());
+            if (decrypted == null) properties.remove("password");
+            else properties.setProperty("password", decrypted);
+            try {
+                return DriverManager.getConnection(url, properties);
+            } catch (SQLException retry) {
+                retry.addSuppressed(error);
+                throw retry;
             }
-            //NCC 新的加密方式？
-            return DriverManager.getConnection(ds.getDatabaseUrl().trim(), ds.getUser(),
-                    AESEncode.decrypt(ds.getPasswordOrgin()));
         }
     }
 

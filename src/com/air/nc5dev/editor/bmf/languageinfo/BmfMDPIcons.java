@@ -16,5 +16,5 @@ import javax.swing.Icon;
  * @project
  */
 public class BmfMDPIcons {
-    public static final Icon FILE = IconLoader.getIcon("/META-INF/bmf.png");
+    public static final Icon FILE = IconLoader.getIcon("/images/bmf.svg", BmfMDPIcons.class);
 }

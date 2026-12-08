@@ -6,7 +6,7 @@ import com.air.nc5dev.util.ExceptionUtil;
 import com.air.nc5dev.util.ProjectNCConfigUtil;
 import com.air.nc5dev.util.StringUtil;
 import com.air.nc5dev.util.idea.LogUtil;
-import com.air.nc5dev.util.idea.ProjectUtil;
+import com.air.nc5dev.editor.bmf.ddl.BmfDdlDialect;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.ui.DialogWrapper;
 import com.intellij.openapi.ui.Messages;
@@ -75,20 +75,16 @@ public class MakeBmfDialog extends DialogWrapper {
         Exception ex = null;
 
         try {
-            String templateStr = null;
             NcVersionEnum ncVersionEnum = (NcVersionEnum) comboBox_version.getSelectedItem();
+            String templateVersion;
             if (NcVersionEnum.isNCCOrBIP(ncVersionEnum)) {
-                templateStr = ProjectUtil.getResourceTemplatesUtf8Txt("meta/ncc/" + template);
+                templateVersion = "ncc";
             } else if (NcVersionEnum.NC6.equals(ncVersionEnum)) {
-                templateStr = ProjectUtil.getResourceTemplatesUtf8Txt("meta/6/" + template);
-            } else if (NcVersionEnum.NC5.equals(ncVersionEnum)) {
-                templateStr = ProjectUtil.getResourceTemplatesUtf8Txt("meta/5/" + template);
-            } else if (NcVersionEnum.U8Cloud.equals(ncVersionEnum)) {
-                templateStr = ProjectUtil.getResourceTemplatesUtf8Txt("meta/5/" + template);
-            }
-
-            if (StringUtil.isBlank(templateStr)) {
-                throw new RuntimeException("不支持的NC版本(也许你可以试试用NC6的元数据看看是否通用):" + ncVersionEnum);
+                templateVersion = "6";
+            } else if (NcVersionEnum.NC5.equals(ncVersionEnum) || NcVersionEnum.U8Cloud.equals(ncVersionEnum)) {
+                templateVersion = "5";
+            } else {
+                throw new IllegalArgumentException("当前 NC 版本没有内置元数据模板：" + ncVersionEnum);
             }
 
             // 目标 bmf 已存在时明确提示并保持弹框打开，绝不静默覆盖。
@@ -109,7 +105,8 @@ public class MakeBmfDialog extends DialogWrapper {
                     .langcode(textField_langCode.getText().trim())
                     .modulecode(textField_module.getText().trim())
                     .outfilepath(textField_path.getText().trim())
-                    .template(templateStr)
+                    .template("metadata/bmf/" + templateVersion + "/" + template)
+                    .dialect(BmfDdlDialect.preferred(project).databaseDialect())
                     .type(type)
                     .versionEnum(ncVersionEnum)
                     .build().newbmf();

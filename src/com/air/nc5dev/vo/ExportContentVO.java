@@ -84,6 +84,30 @@ public class ExportContentVO {
      */
     public boolean reWriteSourceFile = false;
     /**
+     * 混淆源码时，随机删除的行百分比（默认 50 表示随机删除 50% 的行）
+     */
+    public int obfuscateLinePercent = 50;
+    /**
+     * 混淆源码时，是否把混淆注释内容（QQ/微信/时间/原始信息/MD5）写到源码文件末尾
+     */
+    public boolean obfuscateWriteComment = true;
+    /**
+     * 是否导出前端源码（hotwebs/nccloud/resources 下的 __SOURCE__CODE__ 源码目录、以及 *.js.map 映射文件）
+     */
+    public boolean exportFrontSource = true;
+    /**
+     * 是否导出 client 源码（hotwebs/模块/WEB-INF/classes 下的 .java）
+     */
+    public boolean exportClientSource = true;
+    /**
+     * 是否导出 public 源码（modules/模块/classes 下的 .java）
+     */
+    public boolean exportPublicSource = true;
+    /**
+     * 是否导出 private 源码（modules/模块/META-INF/classes 下的 .java）
+     */
+    public boolean exportPrivateSource = true;
+    /**
      * 选择的数据源
      */
     public int data_source_index = 0;
@@ -289,5 +313,25 @@ public class ExportContentVO {
             outFiles = new ArrayList<>(1000);
         }
         outFiles.add(file);
+    }
+
+    /**
+     * 判断某个 NC 源码类型（public/private/client/test）本次是否要导出源码。
+     * 注意：这里只控制 .java 源码文件，class 文件与 jar 打包不受影响。
+     *
+     * @param ncType public / private / client / test
+     */
+    public boolean isExportSourceOf(String ncType) {
+        if ("public".equalsIgnoreCase(ncType)) {
+            return exportPublicSource;
+        }
+        if ("private".equalsIgnoreCase(ncType)) {
+            return exportPrivateSource;
+        }
+        if ("client".equalsIgnoreCase(ncType)) {
+            return exportClientSource;
+        }
+
+        return true;
     }
 }
