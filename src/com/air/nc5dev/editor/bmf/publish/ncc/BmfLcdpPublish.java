@@ -33,6 +33,57 @@ final class BmfLcdpPublish {
     private static final DateTimeFormatter NC_TIMESTAMP = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss");
     private static final String RECORD = "lcdp.properties";
 
+    /* 界面查询 SQL：只用于插件读取目标库，不属于发布产物，因此内嵌在 Java 中而不是模板文件。
+       只有发布最终生成的插入/更新数据库 SQL 与代码文件才走 templates。 */
+    private static final String DESKTOP_HISTORY_SQL =
+            "SELECT h.pk_history, COALESCE(a.code, h.pk_appregister), h.page_type, h.ts "
+                    + "FROM cfy_history h LEFT JOIN sm_appregister a ON a.pk_appregister = h.pk_appregister "
+                    + "WHERE h.componentid = ? AND COALESCE(h.dr, 0) = 0 ORDER BY h.ts DESC";
+    private static final String MOBILE_HISTORY_SQL =
+            "SELECT h.pk_history, COALESCE(a.code, h.pk_appregister), h.page_type, h.ts "
+                    + "FROM cfy_mobile_history h LEFT JOIN sm_appregister a ON a.pk_appregister = h.pk_appregister "
+                    + "WHERE h.componentid = ? AND COALESCE(h.dr, 0) = 0 ORDER BY h.ts DESC";
+    private static final String REF_HISTORY_SQL =
+            "SELECT pk_config, code, name, ts FROM cfy_ref_config "
+                    + "WHERE componentid = ? AND COALESCE(dr, 0) = 0 "
+                    + "UNION ALL "
+                    + "SELECT pk_history, NULL, NULL, ts FROM cfy_ref_history "
+                    + "WHERE componentid = ? AND COALESCE(dr, 0) = 0 ORDER BY 4 DESC";
+    private static final String DESKTOP_HISTORY_CONFIG_SQL =
+            "SELECT history_data FROM cfy_history WHERE pk_history = ? AND componentid = ? "
+                    + "AND COALESCE(dr, 0) = 0";
+    private static final String PUBLISHED_APP_SQL =
+            "SELECT a.name, a.own_module, "
+                    + "(SELECT c.code FROM sm_appregister c WHERE c.pk_appregister = a.parent_id "
+                    + "AND COALESCE(c.dr, 0) = 0), "
+                    + "a.orgtypecode, a.funtype, "
+                    + "(SELECT CASE WHEN COUNT(DISTINCT m.parentcode) = 1 THEN MIN(m.parentcode) END "
+                    + "FROM sm_appmenuitem m WHERE m.appid = a.pk_appregister AND COALESCE(m.dr, 0) = 0) "
+                    + "FROM sm_appregister a "
+                    + "WHERE UPPER(a.code) = UPPER(?) AND a.mdid = ? AND a.apptype = 1 "
+                    + "AND COALESCE(a.dr, 0) = 0";
+    private static final String CHECK_CODE_RULE_SQL =
+            "SELECT pk_nbcr FROM pub_bcr_nbcr WHERE UPPER(code) = UPPER(?) AND COALESCE(dr, 0) = 0";
+
+    private static String checkBusinessFlowSql(boolean registered) {
+        return "SELECT COUNT(*) FROM bd_billtype WHERE pk_billtypecode = ? AND component = ? "
+                + "AND isapprovebill = 'Y' AND COALESCE(dr, 0) = 0"
+                + (registered ? " AND isbizflowbill = 'Y'" : "");
+    }
+
+    private static final String PARENT_MENU_LOCATION_SQL =
+            "SELECT m.pk_menu FROM sm_appmenuitem m WHERE m.menuitemcode = ? AND COALESCE(m.dr, 0) = 0 "
+                    + "AND (EXISTS (SELECT 1 FROM sm_appmenureg r WHERE r.pk_menu = m.pk_menu "
+                    + "AND r.isdefault = 'Y' AND COALESCE(r.dr, 0) = 0) "
+                    + "OR NOT EXISTS (SELECT 1 FROM sm_appmenuitem p JOIN sm_appmenureg r ON r.pk_menu = p.pk_menu "
+                    + "WHERE p.menuitemcode = m.menuitemcode AND COALESCE(p.dr, 0) = 0 "
+                    + "AND r.isdefault = 'Y' AND COALESCE(r.dr, 0) = 0))";
+    private static final String USERDEF_CATEGORY_SQL =
+            "SELECT pk_userdefrule FROM bd_userdefrule "
+                    + "WHERE pk_userdefrule = ? AND parent_id IS NULL AND COALESCE(dr, 0) = 0";
+    private static final String USERDEF_ENTITY_SQL =
+            "SELECT pk_userdefrule FROM bd_userdefruleref WHERE refclass = ? AND COALESCE(dr, 0) = 0";
+
     private BmfLcdpPublish() {
     }
 
@@ -111,7 +162,7 @@ final class BmfLcdpPublish {
                                         ? BmfLcdpPlan.Layout.valueOf(properties.getProperty("archiveReference")) : null,
                                 flag(properties, "archiveStatus"), flag(properties, "codeRule"),
                                 properties.getProperty("userDefCategory", ""), flag(properties, "openApi"),
-                                flag(properties, "spreadsheet")));
+                                flag(properties, "spreadsheet"), flag(properties, "businessFlow")));
                 result.add(new History(path, settings, BmfDdlDialect.valueOf(properties.getProperty("dialect",
                         "ORACLE")),
                         properties.getProperty("state")));
@@ -141,21 +192,20 @@ final class BmfLcdpPublish {
 
     static List<OfficialHistory> officialHistory(Connection connection, BmfLcdpPlan.Kind kind, String component)
             throws SQLException {
-        String template;
+        String query;
         switch (kind) {
             case DESKTOP:
-                template = "desktop-history.sql";
+                query = DESKTOP_HISTORY_SQL;
                 break;
             case MOBILE:
-                template = "mobile-history.sql";
+                query = MOBILE_HISTORY_SQL;
                 break;
             case REFERENCE:
-                template = "ref-history.sql";
+                query = REF_HISTORY_SQL;
                 break;
             default:
                 throw new IllegalArgumentException("未知代码定制类型：" + kind);
         }
-        String query = BmfLcdpTemplates.render(template);
         try (var statement = connection.prepareStatement(query)) {
             statement.setQueryTimeout(20);
             statement.setMaxRows(200);
@@ -181,7 +231,7 @@ final class BmfLcdpPublish {
     }
 
     static String officialDesktopHistoryConfig(Connection connection, String component, String id) throws SQLException {
-        try (var query = connection.prepareStatement(BmfLcdpTemplates.render("desktop-history-config.sql"))) {
+        try (var query = connection.prepareStatement(DESKTOP_HISTORY_CONFIG_SQL)) {
             query.setQueryTimeout(20);
             query.setString(1, id);
             query.setString(2, component);
@@ -235,7 +285,7 @@ final class BmfLcdpPublish {
 
     static PublishedApplication publishedApplication(Connection connection, String component, String code)
             throws SQLException {
-        try (var query = connection.prepareStatement(BmfLcdpTemplates.render("published-app.sql"))) {
+        try (var query = connection.prepareStatement(PUBLISHED_APP_SQL)) {
             query.setQueryTimeout(20);
             query.setString(1, code);
             query.setString(2, component);
@@ -290,7 +340,10 @@ final class BmfLcdpPublish {
     }
 
     static String registrationSql(BmfLcdpPlan plan) {
-        List<String> statements = registrationStatements(plan);
+        return registrationSql(plan, registrationStatements(plan));
+    }
+
+    private static String registrationSql(BmfLcdpPlan plan, List<String> statements) {
         if (statements.isEmpty()) {
             return "";
         }
@@ -321,7 +374,9 @@ final class BmfLcdpPublish {
         List<Map<String, String>> targets = new ArrayList<>();
         for (int index = rows.size() - 1; index >= 0; index--) {
             Registration row = rows.get(index);
-            targets.add(Map.of("table", row.table, "key", row.key));
+            if (row.key != null) {
+                targets.add(Map.of("table", row.table, "key", row.key));
+            }
         }
         return targets;
     }
@@ -341,6 +396,12 @@ final class BmfLcdpPublish {
             }
             if (!settings.pc.userDefCategory.isBlank()) {
                 result.addAll(userDefRegistration(plan));
+            }
+            if (plan.businessFlow != null) {
+                // Update the platform bill type in place. It may already be used by other application nodes.
+                result.add(new Registration("bd_billtype", null, List.of(BmfLcdpTemplates.render("business-flow.sql",
+                        Map.of("billType", literal(plan, settings.billType()), "component", literal(plan, plan.componentName)))
+                        .stripTrailing())));
             }
             return result;
         }
@@ -746,110 +807,154 @@ final class BmfLcdpPublish {
         List<String> statements = registrations.stream().flatMap(row -> row.statements.stream())
                 .collect(java.util.stream.Collectors.toList());
         List<Map<String, String>> deleteTargets = deletionTargets(registrations);
-        Path script = newDirectory(root);
+        String schemaSql = plan.ddl == null ? "" : plan.ddl.script();
+        String registerSql = registrationSql(plan, statements);
+        String deleteSql = deleteTargets.isEmpty() ? ""
+                : CodeTemplates.render("bmf/lcdp/sql/delete.sql", Map.of("targets", deleteTargets));
+        boolean execute = source != null && (plan.ddl != null || !statements.isEmpty());
+        Path script = null;
         List<String> created = new ArrayList<>();
         List<String> backups = new ArrayList<>();
-        String stage = "写入脚本";
-        try {
+        String stage = "校验发布";
+        indicator.setText(stage);
+        indicator.checkCanceled();
+        try (Connection connection = execute ? connect(source) : null) {
+            BmfDdlDialect actual = connection == null ? null : validateDatabase(connection, plan, statements);
+            stage = "写入脚本";
+            indicator.setText(stage);
+            indicator.checkCanceled();
+            script = newDirectory(root);
             if (plan.ddl != null) {
-                Files.writeString(script.resolve("01-schema.sql"), plan.ddl.script(), StandardCharsets.UTF_8);
+                Files.writeString(script.resolve("01-schema.sql"), schemaSql, StandardCharsets.UTF_8);
             }
             if (!statements.isEmpty()) {
                 Files.writeString(script.resolve("02-register.sql"),
-                        registrationSql(plan), StandardCharsets.UTF_8);
-                Files.writeString(script.resolve("03-delete.sql"),
-                        CodeTemplates.render("bmf/lcdp/sql/delete.sql", Map.of("targets", deleteTargets)), StandardCharsets.UTF_8);
+                        registerSql, StandardCharsets.UTF_8);
+                if (!deleteTargets.isEmpty()) {
+                    Files.writeString(script.resolve("03-delete.sql"),
+                            deleteSql, StandardCharsets.UTF_8);
+                }
             }
             save(script, plan, "待执行");
             stage = "生成源码";
+            indicator.setText(stage);
             indicator.checkCanceled();
             write(root, frontRoot, plan.files, overwrite);
             write(root, frontRoot, plan.extensions, false);
-            if (source != null && (plan.ddl != null || !statements.isEmpty())) {
-                stage = "连接并校验目标库";
-                try (Connection connection = connect(source)) {
-                    BmfDdlDialect actual =
-                            BmfDdlDialect.detectProduct(connection.getMetaData().getDatabaseProductName());
-                    if (actual != plan.dialect) {
-                        throw new SQLException("已连接的数据库与生成方言不一致：" + plan.dialect.label());
-                    }
-                    if (plan.settings.registerApp()) {
-                        checkApp(connection, plan);
-                    }
-                    if (plan.settings.kind() == BmfLcdpPlan.Kind.REFERENCE && !statements.isEmpty()) {
-                        checkReference(connection, plan);
-                    }
-                    if (plan.archiveReference != null && plan.archiveReference.settings.front()) {
-                        checkReference(connection, plan.archiveReference);
-                    }
-                    if (plan.settings.pc.codeRule) {
-                        try (var query = connection.prepareStatement(BmfLcdpTemplates.render("check-code-rule.sql"))) {
-                            query.setString(1, plan.settings.code());
-                            try (var rows = query.executeQuery()) {
-                                while (rows.next()) {
-                                    if (!recordId(plan, "code-rule").equals(rows.getString(1).trim())) {
-                                        throw new SQLException("目标库已有同编码规则：" + plan.settings.code());
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if (!plan.settings.pc.userDefCategory.isBlank()) {
-                        checkUserDef(connection, plan);
-                    }
-                    if (backup && !statements.isEmpty()) {
-                        stage = "备份受影响表";
-                        DatabaseTableBackup.copy(connection, actual.databaseDialect(),
-                                registrations.stream().map(row -> row.table).collect(java.util.stream.Collectors.toList()), backups, indicator);
-                        Files.write(script.resolve("00-backups.txt"), backups, StandardCharsets.UTF_8);
-                    }
-                    if (plan.ddl != null) {
-                        stage = "执行建表";
-                        plan.ddl.execute(connection, indicator, created, new ArrayList<>(), false);
-                    }
-                    if (!statements.isEmpty()) {
-                        stage = "执行注册";
-                        connection.setAutoCommit(false);
-                        try (var statement = connection.createStatement()) {
-                            statement.setQueryTimeout(60);
-                            if (clearRegistration) {
-                                for (Map<String, String> target : deleteTargets) {
-                                    indicator.checkCanceled();
-                                    indicator.setText2("清理 " + target.get("table"));
-                                    statement.executeUpdate(CodeTemplates.render("bmf/lcdp/sql/delete-record.sql",
-                                            Map.of("target", target)).stripTrailing());
-                                }
-                            }
-                            for (String sql : statements) {
-                                indicator.checkCanceled();
-                                statement.executeUpdate(sql);
-                            }
-                            connection.commit();
-                        } catch (Exception error) {
-                            try {
-                                connection.rollback();
-                            } catch (SQLException rollback) {
-                                error.addSuppressed(rollback);
-                            }
-                            throw error;
-                        }
-                    }
-                    stage = "保存发布结果";
-                    save(script, plan, "已执行");
+            if (connection != null) {
+                if (backup && !statements.isEmpty()) {
+                    stage = "备份受影响表";
+                    indicator.setText(stage);
+                    DatabaseTableBackup.copy(connection, actual.databaseDialect(),
+                            registrations.stream().map(row -> row.table).collect(java.util.stream.Collectors.toList()), backups, indicator);
+                    Files.write(script.resolve("00-backups.txt"), backups, StandardCharsets.UTF_8);
                 }
+                if (plan.ddl != null) {
+                    stage = "执行建表";
+                    indicator.setText(stage);
+                    plan.ddl.execute(connection, indicator, created, new ArrayList<>(), false);
+                }
+                if (!statements.isEmpty()) {
+                    stage = "执行注册";
+                    indicator.setText(stage);
+                    connection.setAutoCommit(false);
+                    try (var statement = connection.createStatement()) {
+                        statement.setQueryTimeout(60);
+                        if (clearRegistration) {
+                            for (Map<String, String> target : deleteTargets) {
+                                indicator.checkCanceled();
+                                indicator.setText2("清理 " + target.get("table"));
+                                statement.executeUpdate(CodeTemplates.render("bmf/lcdp/sql/delete-record.sql",
+                                        Map.of("target", target)).stripTrailing());
+                            }
+                        }
+                        for (String sql : statements) {
+                            indicator.checkCanceled();
+                            statement.executeUpdate(sql);
+                        }
+                    if (plan.businessFlow != null) {
+                        checkBusinessFlow(connection, plan, true);
+                    }
+                        connection.commit();
+                    } catch (Exception error) {
+                        try {
+                            connection.rollback();
+                        } catch (SQLException rollback) {
+                            error.addSuppressed(rollback);
+                        }
+                        throw error;
+                    }
+                }
+                stage = "保存发布结果";
+                indicator.setText(stage);
+                save(script, plan, "已执行");
             } else if (plan.ddl == null && statements.isEmpty()) {
                 save(script, plan, "已生成");
             }
             return script;
         } catch (Exception error) {
-            try {
-                save(script, plan, "失败 · " + stage);
-            } catch (IOException saveFailure) {
-                error.addSuppressed(saveFailure);
+            if (script != null) {
+                try {
+                    save(script, plan, "失败 · " + stage);
+                } catch (IOException saveFailure) {
+                    error.addSuppressed(saveFailure);
+                }
             }
-            throw new IllegalStateException(stage + "失败 · " + error.getMessage() + "\n发布记录：" + script
+            throw new IllegalStateException(stage + "失败 · " + error.getMessage()
+                    + (script == null ? "" : "\n发布记录：" + script)
                     + (created.isEmpty() ? "" : "\n已建表：" + String.join("、", created))
                     + (backups.isEmpty() ? "" : "\n已创建备份表：" + String.join("、", backups)), error);
+        }
+    }
+
+    private static BmfDdlDialect validateDatabase(Connection connection, BmfLcdpPlan plan, List<String> statements)
+            throws SQLException {
+        BmfDdlDialect actual = BmfDdlDialect.detectProduct(connection.getMetaData().getDatabaseProductName());
+        if (actual != plan.dialect) {
+            throw new SQLException("已连接的数据库与生成方言不一致：" + plan.dialect.label());
+        }
+        if (plan.settings.registerApp()) {
+            checkApp(connection, plan);
+        }
+        if (plan.settings.kind() == BmfLcdpPlan.Kind.REFERENCE && !statements.isEmpty()) {
+            checkReference(connection, plan);
+        }
+        if (plan.archiveReference != null && plan.archiveReference.settings.front()) {
+            checkReference(connection, plan.archiveReference);
+        }
+        if (plan.settings.pc.codeRule) {
+            try (var query = connection.prepareStatement(CHECK_CODE_RULE_SQL)) {
+                query.setString(1, plan.settings.code());
+                try (var rows = query.executeQuery()) {
+                    while (rows.next()) {
+                        if (!recordId(plan, "code-rule").equals(rows.getString(1).trim())) {
+                            throw new SQLException("目标库已有同编码规则：" + plan.settings.code());
+                        }
+                    }
+                }
+            }
+        }
+        if (!plan.settings.pc.userDefCategory.isBlank()) {
+            checkUserDef(connection, plan);
+        }
+        if (plan.businessFlow != null) {
+            checkBusinessFlow(connection, plan, false);
+        }
+        return actual;
+    }
+
+    private static void checkBusinessFlow(Connection connection, BmfLcdpPlan plan, boolean registered)
+            throws SQLException {
+        try (var query = connection.prepareStatement(checkBusinessFlowSql(registered))) {
+            query.setString(1, plan.settings.billType());
+            query.setString(2, plan.componentName);
+            try (var rows = query.executeQuery()) {
+                if (!rows.next() || rows.getInt(1) != 1) {
+                    String message = registered ? "业务流注册结果已变更，请重新发布"
+                            : "业务流需要目标库中有且只有一个属于当前 BMF 组件且启用审批的单据类型";
+                    throw new SQLException(message + "：" + plan.settings.billType());
+                }
+            }
         }
     }
 
@@ -886,8 +991,7 @@ final class BmfLcdpPublish {
             }
         }
         if (!settings.menuParent().isBlank()) {
-            try (var statement = connection.prepareStatement(BmfLcdpTemplates.render("parent-menu-location.sql",
-                    Map.of("code", "?")))) {
+            try (var statement = connection.prepareStatement(PARENT_MENU_LOCATION_SQL)) {
                 statement.setString(1, settings.menuParent());
                 try (var rows = statement.executeQuery()) {
                     if (!rows.next() || rows.getString(1) == null || rows.next()) {
@@ -899,7 +1003,7 @@ final class BmfLcdpPublish {
     }
 
     private static void checkUserDef(Connection connection, BmfLcdpPlan plan) throws SQLException {
-        try (var query = connection.prepareStatement(BmfLcdpTemplates.render("userdef-category.sql"))) {
+        try (var query = connection.prepareStatement(USERDEF_CATEGORY_SQL)) {
             query.setString(1, plan.settings.pc.userDefCategory);
             try (var rows = query.executeQuery()) {
                 if (!rows.next()) {
@@ -907,7 +1011,7 @@ final class BmfLcdpPublish {
                 }
             }
         }
-        try (var query = connection.prepareStatement(BmfLcdpTemplates.render("userdef-entity.sql"))) {
+        try (var query = connection.prepareStatement(USERDEF_ENTITY_SQL)) {
             for (BmfLcdpPlan.Entity entity : plan.userDefEntities()) {
                 query.setString(1, entity.id);
                 try (var rows = query.executeQuery()) {
@@ -1052,6 +1156,7 @@ final class BmfLcdpPublish {
         properties.setProperty("userDefCategory", settings.pc.userDefCategory);
         properties.setProperty("openApi", Boolean.toString(settings.pc.openApi));
         properties.setProperty("spreadsheet", Boolean.toString(settings.pc.spreadsheet));
+        properties.setProperty("businessFlow", Boolean.toString(settings.pc.businessFlow));
         properties.setProperty("state", state);
         Path temporary = Files.createTempFile(directory, "lcdp-", ".tmp");
         try {

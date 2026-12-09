@@ -33,7 +33,14 @@ public class CopyMateFile2NewFileAction extends AbstractIdeaAction {
                 // Preselect the right-clicked bmf file when invoked from the Project tree.
                 chooser -> preselectInvokedBmf(chooser, e), "bmf");
         if (old == null) return;
+        copyToFile(old);
+    }
 
+    /**
+     * 执行元数据 BMF 复制：重置内部各种 id 后写出副本。 <br>
+     * 菜单入口和 Project 窗口右键入口共用这一段逻辑。
+     */
+    public static void copyToFile(Path old) {
         //选择 保存位置（默认同目录下的 xxx_new_时间戳.bmf）
         String name = old.getFileName().toString();
         String base = name.toLowerCase(Locale.ROOT).endsWith(".bmf") ? name.substring(0, name.length() - 4) : name;

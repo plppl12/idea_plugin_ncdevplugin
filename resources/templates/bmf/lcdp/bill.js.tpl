@@ -71,6 +71,14 @@ class Bill extends React.Component {
     componentDidMount() {
         this.props.createUIDom({ pagecode }, data => {
             if (data.template) {
+/*[# th:if="${businessFlow}"]*/
+                if (!editableGrid) {
+                    this.configureBusinessTypeReference(data.template, headArea, () => {
+                        const field = [(${transactionTypeField})];
+                        return field && this.props.form.getFormItemsValue(headArea, field);
+                    });
+                }
+/*[/]*/
                 this.props.meta.setMeta(data.template);
             }
 /*[# th:if="${registerButtons}"]*/
@@ -86,6 +94,33 @@ class Bill extends React.Component {
             });
         });
     }
+
+/*[# th:if="${businessFlow}"]*/
+    configureBusinessTypeReference(template, area, transactionType) {
+        const items = template[area] && template[area].items || [];
+        const businessType = items.find(item => item.attrcode === [(${businessTypeField})]);
+        if (businessType) {
+            businessType.queryCondition = () => {
+                const value = transactionType();
+                return {
+                    billtype: [(${billType})],
+                    transtype: value && value.value || '',
+                    GridRefActionExt: 'nccloud.web.codeplatform.framework.action.base.sqlbuilder.BusitypeSqlBuilder'
+                };
+            };
+        }
+    }
+
+    beforeBusinessTypeEdit = (props, area, item, index, value, record) => {
+        if (item.attrcode === [(${businessTypeField})]) {
+            const template = props.meta.getMeta();
+            const field = [(${transactionTypeField})];
+            this.configureBusinessTypeReference(template, area, () => record && record.values && record.values[field]);
+            props.meta.setMeta(template);
+        }
+        return true;
+    };
+/*[/]*/
 
     request = (action, data, success) => ajax({
         url: url + action + '.do',
@@ -477,6 +512,7 @@ class Bill extends React.Component {
         if (editableGrid) {
             return props.editTable.createEditTable(listArea, {
                 /*[# th:if="${archiveStatus or printing or spreadsheet}"]*/showCheck: true,/*[/]*/
+                /*[# th:if="${businessFlow}"]*/onBeforeEvent: this.beforeBusinessTypeEdit,/*[/]*/
                 onAfterEvent: listAfterEvent
             });
         }

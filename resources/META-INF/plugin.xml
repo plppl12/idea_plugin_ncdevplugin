@@ -557,6 +557,10 @@
                 text="复制 BPF 文件…" description="从当前 BPF 创建独立的业务组件">
             <add-to-group group-id="ProjectViewPopupMenu" anchor="after" relative-to-action="nc5dev.meta.OpenBpfDesigner"/>
         </action>
+        <action id="nc5dev.meta.CopyBmf" class="com.air.nc5dev.acion.meta.CopyBmfFileAction"
+                text="复制 BMF 文件…" description="从当前 BMF 文件复制生成独立的元数据文件并重置各种 id">
+            <add-to-group group-id="ProjectViewPopupMenu" anchor="after" relative-to-action="nc5dev.meta.OpenBmfDesigner"/>
+        </action>
 
     </actions>
 

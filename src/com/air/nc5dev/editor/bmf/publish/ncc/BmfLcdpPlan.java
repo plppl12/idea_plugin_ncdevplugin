@@ -88,6 +88,7 @@ public final class BmfLcdpPlan {
         final String userDefCategory;
         final boolean openApi;
         final boolean spreadsheet;
+        final boolean businessFlow;
 
         PcOptions(FunctionType functionType, String menuCode, String menuName) {
             this(functionType, menuCode, menuName, false, false);
@@ -140,6 +141,14 @@ public final class BmfLcdpPlan {
         PcOptions(FunctionType functionType, String menuCode, String menuName, boolean attachments, boolean printing,
                   boolean listDetails, boolean embeddedReports, boolean approvalFlow, Layout archiveReference,
                   boolean archiveStatus, boolean codeRule, String userDefCategory, boolean openApi, boolean spreadsheet) {
+            this(functionType, menuCode, menuName, attachments, printing, listDetails, embeddedReports, approvalFlow,
+                    archiveReference, archiveStatus, codeRule, userDefCategory, openApi, spreadsheet, false);
+        }
+
+        PcOptions(FunctionType functionType, String menuCode, String menuName, boolean attachments, boolean printing,
+                  boolean listDetails, boolean embeddedReports, boolean approvalFlow, Layout archiveReference,
+                  boolean archiveStatus, boolean codeRule, String userDefCategory, boolean openApi, boolean spreadsheet,
+                  boolean businessFlow) {
             // 官方代码定制 menucode：8-50 位、仅字母数字（不含下划线）。
             // 必填性与 8 位下限在代码定制对话框校验；此处允许程序化调用留空（不写菜单项）。
             if (!menuCode.isEmpty() && !menuCode.matches("[A-Za-z0-9]{1,50}")) {
@@ -162,6 +171,7 @@ public final class BmfLcdpPlan {
             this.userDefCategory = userDefCategory;
             this.openApi = openApi;
             this.spreadsheet = spreadsheet;
+            this.businessFlow = businessFlow;
             if (archiveReference == Layout.MASTER_DETAIL) {
                 throw new IllegalArgumentException("档案参照需要选择表型、树型或树表型");
             }
@@ -178,13 +188,14 @@ public final class BmfLcdpPlan {
                     && embeddedReports == other.embeddedReports && approvalFlow == other.approvalFlow
                     && archiveReference == other.archiveReference && archiveStatus == other.archiveStatus
                     && codeRule == other.codeRule && userDefCategory.equals(other.userDefCategory) && openApi == other.openApi
-                    && spreadsheet == other.spreadsheet;
+                    && spreadsheet == other.spreadsheet && businessFlow == other.businessFlow;
         }
 
         @Override
         public int hashCode() {
             return Objects.hash(functionType, menuCode, menuName, attachments, printing, listDetails, embeddedReports,
-                    approvalFlow, archiveReference, archiveStatus, codeRule, userDefCategory, openApi, spreadsheet);
+                    approvalFlow, archiveReference, archiveStatus, codeRule, userDefCategory, openApi, spreadsheet,
+                    businessFlow);
         }
     }
 
@@ -500,13 +511,15 @@ public final class BmfLcdpPlan {
     final List<Entity> bodies;
     final String aggregateClass;
     final boolean legacyRuntime;
+    final BmfLcdpBusinessFlow businessFlow;
     BmfLcdpPlan archiveReference;
     final Map<String, String> files = new LinkedHashMap<>();
     final Map<String, String> extensions = new LinkedHashMap<>();
     BmfDdlPlan ddl;
 
     private BmfLcdpPlan(Settings settings, String component, String componentName, BmfDdlDialect dialect,
-                        Entity head, List<Entity> bodies, String aggregateClass, boolean legacyRuntime) {
+                        Entity head, List<Entity> bodies, String aggregateClass, boolean legacyRuntime,
+                        BmfLcdpBusinessFlow businessFlow) {
         this.settings = settings;
         this.component = component;
         this.componentName = componentName;
@@ -515,6 +528,7 @@ public final class BmfLcdpPlan {
         this.bodies = List.copyOf(bodies);
         this.aggregateClass = aggregateClass;
         this.legacyRuntime = legacyRuntime;
+        this.businessFlow = businessFlow;
     }
 
     static BmfLcdpPlan prepare(String snapshot, Settings settings, BmfDdlDialect dialect) throws Exception {
@@ -558,8 +572,10 @@ public final class BmfLcdpPlan {
         if (!settings.billType().isBlank() || (settings.kind() == Kind.DESKTOP && !bodies.isEmpty() && settings.java())) {
             BmfCanvasCodeGeneration.requireQualifiedName(aggregateClass, "单据特性的聚合 VO 类名");
         }
+        BmfLcdpBusinessFlow businessFlow = settings.pc.businessFlow
+                ? BmfLcdpBusinessFlow.read(model, root, settings) : null;
         BmfLcdpPlan plan = new BmfLcdpPlan(settings, component, componentName, dialect, entity(model, root), bodies,
-                aggregateClass, legacyRuntime);
+                aggregateClass, legacyRuntime, businessFlow);
         if (settings.kind() == Kind.DESKTOP && !settings.pc.userDefCategory.isBlank()
                 && plan.userDefEntities().isEmpty()) {
             throw new IllegalArgumentException("当前 BMF 的主实体和子表没有自定义项属性");

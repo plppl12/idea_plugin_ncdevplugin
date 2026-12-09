@@ -49,6 +49,57 @@ final class BmfLcdpGenerationTest {
                 BmfDdlDialect.ORACLE);
         var reference = BmfLcdpPlan.prepare(MODEL, settings(BmfLcdpPlan.Kind.REFERENCE, BmfLcdpPlan.Layout.TREE_GRID),
                 BmfDdlDialect.ORACLE);
+        run("Business flow validates metadata and emits both reference behavior and bill type registration", () -> {
+            var options = new BmfLcdpPlan.PcOptions(BmfLcdpPlan.FunctionType.BUSINESS, "", "",
+                    false, false, false, false, true, null, false, false, "", false, false, true);
+            var settings = new BmfLcdpPlan.Settings(BmfLcdpPlan.Kind.DESKTOP, BmfLcdpPlan.Layout.MASTER_DETAIL,
+                    "sample", "FLOW01", "Flow", "nccloud.web.sample.flow", "code", "name", "pid",
+                    true, true, false, false, false, "", "", "", "", "FLOW01", options);
+            String model = MODEL.replaceFirst("</attributelist>",
+                    "<attribute id=\"busi\" name=\"busi_type\" fieldName=\"busi_type\" dataTypeStyle=\"REF\" "
+                            + "dataType=\"7717f1a3-b777-454e-abb5-ef8705a0f0c2\"/>"
+                            + "</attributelist><busimaps><busimap attrid=\"busi\" "
+                            + "busiitfid=\"2fd714f0-b6b0-4aeb-906e-ead92767ce32\" "
+                            + "busiitfattrid=\"aa80f66e-f1e3-47cd-818c-e3218b7e207e\"/></busimaps>");
+            try {
+                BmfLcdpPlan.prepare(model.replace("dataTypeStyle=\"REF\"", "dataTypeStyle=\"VALUE\""), settings,
+                        BmfDdlDialect.ORACLE);
+                throw new AssertionError("An invalid business type must stop generation");
+            } catch (IllegalArgumentException error) {
+                assertContains("points to the invalid field", error.getMessage(), "busi_type");
+            }
+            for (BmfDdlDialect dialect : BmfDdlDialect.values()) {
+                var plan = BmfLcdpPlan.prepare(model, settings, dialect);
+                assertContains("native business type filter", file(plan, "main/index.js"), "BusitypeSqlBuilder");
+                assertContains("uses the mapped field", file(plan, "main/index.js"), "item.attrcode === \"busi_type\"");
+                String sql = BmfLcdpPublish.registrationSql(plan);
+                assertContains("marks the platform bill type", sql, "SET isbizflowbill = 'Y'");
+                assertContains("restricts the update to its own component", sql, "AND component = ");
+                assertEquals("shared bill type has no delete script", "", BmfLcdpPublish.deletionSql(plan));
+            }
+            assertTrue("unchecked pages do not include the business type filter",
+                    !file(pc, "main/index.js").contains("BusitypeSqlBuilder"));
+            var plan = BmfLcdpPlan.prepare(model, settings, BmfDdlDialect.POSTGRESQL);
+            try (var connection = java.sql.DriverManager.getConnection("jdbc:sqlite::memory:");
+                 var statement = connection.createStatement()) {
+                statement.execute("CREATE TABLE bd_billtype (pk_billtypecode, component, isapprovebill, isbizflowbill, dr)");
+                statement.execute("INSERT INTO bd_billtype VALUES ('FLOW01', 'sample', 'Y', 'N', 0), "
+                        + "('FLOW01', 'other', 'Y', 'N', 0), ('FLOW01', 'sample', 'N', 'N', 0), "
+                        + "('FLOW01', 'sample', 'Y', 'N', 1)");
+                for (String sql : BmfLcdpPublish.registrationStatements(plan)) {
+                    statement.executeUpdate(sql);
+                    statement.executeUpdate(sql);
+                }
+                try (var rows = statement.executeQuery("SELECT component, isapprovebill, dr FROM bd_billtype "
+                        + "WHERE isbizflowbill = 'Y'")) {
+                    assertTrue("existing bill type is enabled for business flow", rows.next());
+                    assertEquals("component ownership is preserved", "sample", rows.getString(1));
+                    assertEquals("only an approval-enabled type is updated", "Y", rows.getString(2));
+                    assertEquals("soft-deleted bill types are left alone", 0, rows.getInt(3));
+                    assertTrue("only one bill type is updated", !rows.next());
+                }
+            }
+        });
         run("PC binds head, detail and editable-list callbacks", () -> {
             assertContains("head callback", file(pc, "main/index.js"), "onAfterEvent: headAfterEvent");
             assertContains("detail callback", file(pc, "main/index.js"), "onAfterEvent: bodyAfterEvent");
@@ -393,6 +444,16 @@ final class BmfLcdpGenerationTest {
             Path root = Files.createTempDirectory("lcdp-test-").toRealPath();
             try {
                 Path frontend = Files.createDirectory(root.resolve("frontend"));
+                var unavailableSource = new com.air.nc5dev.vo.NCDataSourceVO();
+                unavailableSource.setDatabaseUrl("jdbc:unsupported:test");
+                try {
+                    BmfLcdpPublish.publish(root, frontend, reference, unavailableSource, false, progress());
+                    throw new AssertionError("Invalid database type must stop publishing");
+                } catch (IllegalStateException error) {
+                    assertContains("indicates preflight failure", error.getMessage(), "校验发布失败");
+                }
+                assertTrue("preflight does not create the script directory", !Files.exists(root.resolve("script")));
+                assertTrue("preflight does not write generated files", !Files.exists(frontend.resolve("hotwebs")));
                 var first = BmfLcdpPublish.publish(root, frontend, reference, null, false,
                         progress());
                 assertEquals("module script parent", root.resolve("script"), first.getParent());

@@ -95,6 +95,11 @@ final class BmfLcdpPcPages {
             model.put("registerButtons", settings.kind() == BmfLcdpPlan.Kind.DESKTOP
                     && settings.registerApp() && !buttons(settings).isEmpty());
             model.put("billType", JSON.toJSONString(settings.billType()));
+            model.put("businessFlow", plan.businessFlow != null);
+            if (plan.businessFlow != null) {
+                model.put("businessTypeField", JSON.toJSONString(plan.businessFlow.businessTypeField));
+                model.put("transactionTypeField", JSON.toJSONString(plan.businessFlow.transactionTypeField));
+            }
             model.put("appCode", JSON.toJSONString(settings.code()));
             plan.files.put(BmfLcdpSources.frontRoot(plan) + "index.js", BmfLcdpTemplates.render("bill.js", model));
             generateFrontDependencies(plan);

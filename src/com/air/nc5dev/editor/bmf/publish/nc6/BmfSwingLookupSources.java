@@ -1,7 +1,6 @@
 package com.air.nc5dev.editor.bmf.publish.nc6;
 
 import com.air.nc5dev.editor.common.PickerItem;
-import com.air.nc5dev.util.template.CodeTemplates;
 import com.intellij.openapi.progress.ProgressIndicator;
 import org.jetbrains.annotations.NotNull;
 
@@ -221,10 +220,17 @@ final class BmfSwingLookupSources {
                 2, Shape.TREE, 1, 2, 3, 4, FUNCTION_ANCESTOR_BY_ID_SQL);
     }
 
-    /** 组织类型：NC6 官方 org_orgtype（业务单元/部门），回写 pk_orgtype。 */
+    /**
+     * 组织类型：NC6 官方 org_orgtype（业务单元/部门），回写 pk_orgtype。
+     * 界面查询 SQL 内嵌在 Java 中，不走模板；列序：1=pk_orgtype、2=displayname、3=code。
+     */
+    private static final String ORGANIZATION_SQL =
+            "SELECT pk_orgtype, displayname, code FROM org_orgtype "
+                    + "WHERE COALESCE(dr, 0) = 0 AND (isbusinessunittype = 'Y' OR isdepttype = 'Y') "
+                    + "AND (UPPER(code) LIKE ? OR UPPER(displayname) LIKE ?) ORDER BY taborder";
+
     static Source organization() {
-        return new Source("组织类型", CodeTemplates.render("bmf/swing/sql/organization-types.sql"),
-                2, Shape.TABLE, 1, 2, 3, 0);
+        return new Source("组织类型", ORGANIZATION_SQL, 2, Shape.TABLE, 1, 2, 3, 0);
     }
 
     /** 模块名：NC6 dap_dapsystem，回写 moduleid。 */

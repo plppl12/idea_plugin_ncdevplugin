@@ -26,10 +26,13 @@ import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.openapi.vfs.VirtualFileManager;
 import com.intellij.ui.components.*;
 import com.intellij.util.ui.FormBuilder;
+import com.intellij.util.ui.JBUI;
 import org.jetbrains.annotations.NotNull;
 
 import javax.swing.*;
 import java.awt.*;
+import java.awt.event.MouseAdapter;
+import java.awt.event.MouseEvent;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -62,7 +65,7 @@ public final class BmfLcdpDialog extends DialogWrapper {
     private final JBTextField menuName = new JBTextField(24);
     private final ComboBox<BmfLcdpPlan.FunctionType> functionType = new ComboBox<>(BmfLcdpPlan.FunctionType.values());
     private final JBCheckBox attachments = new JBCheckBox("附件管理");
-    private final JBCheckBox printing = new JBCheckBox("打印与输出");
+    private final JBCheckBox printing = new JBCheckBox("打印输出");
     private final JBCheckBox listDetails = new JBCheckBox("列表页显示子表明细");
     private final JBCheckBox embeddedReports = new JBCheckBox("支持嵌入式分析报表");
     private final JBCheckBox billFeature = new JBCheckBox("单据特性");
@@ -70,10 +73,11 @@ public final class BmfLcdpDialog extends DialogWrapper {
     private final JBCheckBox spreadsheet = new JBCheckBox("导入导出");
     private final JBCheckBox archiveFeature = new JBCheckBox("档案特性");
     private final JBCheckBox archiveStatus = new JBCheckBox("支持档案启用和停用");
-    private final JBCheckBox codeRule = new JBCheckBox("编码规则（新增保存时生成编码）");
+    private final JBCheckBox codeRule = new JBCheckBox("编码规则");
     private final BmfLcdpReferencePicker.Field userDefCategory = new BmfLcdpReferencePicker.Field();
     private final JBCheckBox userDefFeature = new JBCheckBox("自定义项");
-    private final JBCheckBox openApi = new JBCheckBox("OpenAPI 单据查询和维护");
+    private final JBCheckBox openApi = new JBCheckBox("OpenAPI");
+    private final JBCheckBox businessFlow = new JBCheckBox("业务流");
     private final ComboBox<String> archiveReference = new ComboBox<>(new String[]{"不生成", "表型", "树型", "树表型"});
     private static final BmfLcdpPlan.Layout[] ARCHIVE_TYPES = {null, BmfLcdpPlan.Layout.GRID,
             BmfLcdpPlan.Layout.TREE_CARD, BmfLcdpPlan.Layout.TREE_GRID};
@@ -185,6 +189,16 @@ public final class BmfLcdpDialog extends DialogWrapper {
                 }
             });
         }
+        businessFlow.addItemListener(event -> {
+            if (businessFlow.isSelected()) {
+                approvalFlow.setSelected(true);
+            }
+        });
+        approvalFlow.addItemListener(event -> {
+            if (!approvalFlow.isSelected()) {
+                businessFlow.setSelected(false);
+            }
+        });
         archiveReference.setEnabled(false);
         archiveStatus.setEnabled(false);
         archiveFeature.addItemListener(event -> {
@@ -258,12 +272,7 @@ public final class BmfLcdpDialog extends DialogWrapper {
                     .addLabeledComponent("上级属性（树型）", refParent);
         }
         if (kind == BmfLcdpPlan.Kind.DESKTOP) {
-            JPanel features = new JPanel(new java.awt.GridLayout(0, 3, 8, 4));
-            for (JBCheckBox option : List.of(attachments, printing, spreadsheet, billFeature, archiveFeature,
-                    codeRule, approvalFlow, openApi, userDefFeature)) {
-                features.add(option);
-            }
-            page.addLabeledComponent("插件选择", features);
+            page.addLabeledComponent("插件选择", createFeatureSelection(), true);
         }
         tabs.addTab("页面配置", page.getPanel());
         if (kind == BmfLcdpPlan.Kind.DESKTOP) {
@@ -307,6 +316,76 @@ public final class BmfLcdpDialog extends DialogWrapper {
                 BorderLayout.NORTH);
         content.add(tabs, BorderLayout.CENTER);
         return content;
+    }
+
+    private JPanel createFeatureSelection() {
+        String prompt = "将鼠标移到插件上查看说明。灰色选项尚未接入生成。";
+        JTextArea description = new JTextArea(prompt, 3, 1);
+        description.setEditable(false);
+        description.setFocusable(false);
+        description.setOpaque(false);
+        description.setLineWrap(true);
+        description.setWrapStyleWord(true);
+        description.setFont(UIManager.getFont("Label.font"));
+        description.setForeground(UIManager.getColor("Label.foreground"));
+
+        JPanel options = new JPanel(new GridLayout(0, 3, JBUI.scale(8), JBUI.scale(4)));
+        addFeature(options, attachments, "支持附件的上传、下载、移动、修改、删除和分组管理。上传大小由系统参数设置，默认为 10 MB，最大为 50 MB。", description, prompt);
+        addFeature(options, printing, "支持数据打印，生成默认简易打印模板，开发者可以根据实际需求修改打印模板样式。", description, prompt);
+        addFeature(options, spreadsheet, "支持数据导入和导出，可生成导入导出配置。", description, prompt);
+        addFeature(options, billFeature, "提供单据必备的属性和特征，例如交易类型。", description, prompt);
+        addFeature(options, archiveFeature, "提供档案必备的属性和特征，可配置生成的参照类型以及档案启用和停用。", description, prompt);
+        addFeature(options, codeRule, "支持按照编码规则生成单据编码。", description, prompt);
+        addFeature(options, approvalFlow, "支持按照设定的审批流程进行审批业务。", description, prompt);
+        addFeature(options, unavailableFeature("拉单"), "支持从来源单据生成当前应用的单据。", description, prompt);
+        addFeature(options, openApi, "支持通过开放 API 调用应用，包括单据查询和维护。", description, prompt);
+        addFeature(options, unavailableFeature("外部交换平台"), "支持通过外部交换平台调用应用。", description, prompt);
+        addFeature(options, userDefFeature, "将元数据中的自定义项注册到系统，实施人员可按需修改模板中的自定义项。", description, prompt);
+        addFeature(options, unavailableFeature("管控范围"), "同时生成全局、集团、组织三个节点，并与当前节点共用前端和后端代码。选择移动应用时只生成一套移动代码。", description, prompt);
+        addFeature(options, unavailableFeature("工作流（共享财务）"), "按共享中心的方式，支持按照设定的工作流程处理业务。", description, prompt);
+        addFeature(options, unavailableFeature("移动应用"), "根据 Web 应用生成移动代码，并带上移动端支持的已选特性，例如单据、审批流和附件管理。", description, prompt);
+        addFeature(options, unavailableFeature("会计平台"), "生成应用节点对接会计平台的代码和脚本。", description, prompt);
+        addFeature(options, businessFlow, "支持按照设定的业务流程进行业务流转，需要审批流、已注册的单据类型和业务类型参照映射。", description, prompt);
+
+        JPanel panel = new JPanel(new BorderLayout(0, JBUI.scale(8)));
+        panel.add(options, BorderLayout.NORTH);
+        panel.add(description, BorderLayout.CENTER);
+        return panel;
+    }
+
+    private static JBCheckBox unavailableFeature(String name) {
+        JBCheckBox option = new JBCheckBox(name);
+        option.setEnabled(false);
+        return option;
+    }
+
+    private static void addFeature(JPanel options, JBCheckBox option, String help,
+                                   JTextArea description, String prompt) {
+        String status = option.isEnabled() ? "" : " 此选项尚未接入 IDEA 插件的代码和 SQL 生成。";
+        String message = option.getText() + "插件：" + help + status;
+        String tooltip = "<html><body style='width: 280px'>" + message + "</body></html>";
+        JPanel item = new JPanel(new BorderLayout());
+        item.add(option, BorderLayout.CENTER);
+        option.getAccessibleContext().setAccessibleDescription(message);
+        MouseAdapter hover = new MouseAdapter() {
+            @Override
+            public void mouseEntered(MouseEvent event) {
+                description.setText(message);
+            }
+
+            @Override
+            public void mouseExited(MouseEvent event) {
+                description.setText(prompt);
+            }
+        };
+        option.setToolTipText(tooltip);
+        option.addMouseListener(hover);
+        if (!option.isEnabled()) {
+            // Some look and feels route hover over disabled controls to their parent.
+            item.setToolTipText(tooltip);
+            item.addMouseListener(hover);
+        }
+        options.add(item);
     }
 
     private void loadPublishedApplication(JButton action, JTabbedPane tabs) {
@@ -812,6 +891,7 @@ public final class BmfLcdpDialog extends DialogWrapper {
         embeddedReports.setSelected(settings.pc.embeddedReports);
         billFeature.setSelected(!settings.billType().isBlank());
         approvalFlow.setSelected(settings.pc.approvalFlow);
+        businessFlow.setSelected(settings.pc.businessFlow);
         spreadsheet.setSelected(settings.pc.spreadsheet);
         archiveFeature.setSelected(settings.pc.archiveReference != null || settings.pc.archiveStatus);
         archiveReference.setSelectedIndex(java.util.Arrays.asList(ARCHIVE_TYPES).indexOf(settings.pc.archiveReference));
@@ -885,9 +965,14 @@ public final class BmfLcdpDialog extends DialogWrapper {
                             archiveFeature.isSelected() ? ARCHIVE_TYPES[archiveReference.getSelectedIndex()] : null,
                             archiveFeature.isSelected() && archiveStatus.isSelected(), codeRule.isSelected(),
                             userDefFeature.isSelected() ? userDefCategory.getText().trim() : "",
-                            openApi.isSelected(), spreadsheet.isSelected()));
-            plan = BmfLcdpPlan.prepare(snapshot, settings, (BmfDdlDialect) dialect.getSelectedItem(),
-                    BmfLcdpRuntime.usesLegacyActions(ProjectNCConfigUtil.getNCHomePath(project)));
+                            openApi.isSelected(), spreadsheet.isSelected(), businessFlow.isSelected()));
+            String home = ProjectNCConfigUtil.getNCHomePath(project);
+            BmfLcdpPlan generated = BmfLcdpPlan.prepare(snapshot, settings, (BmfDdlDialect) dialect.getSelectedItem(),
+                    BmfLcdpRuntime.usesLegacyActions(home));
+            if (settings.pc.businessFlow && settings.front() && !BmfLcdpRuntime.supportsBusinessTypeFilter(home)) {
+                throw new IllegalArgumentException("目标 HOME 中找不到业务类型参照所需的 BusitypeSqlBuilder");
+            }
+            plan = generated;
             super.doOKAction();
         } catch (Exception error) {
             setErrorText(error.getMessage());
@@ -1031,7 +1116,10 @@ public final class BmfLcdpDialog extends DialogWrapper {
             String register = BmfLcdpPublish.registrationSql(plan);
             if (!register.isBlank()) {
                 files.put("script/" + stamp + "/02-register.sql", register);
-                files.put("script/" + stamp + "/03-delete.sql", BmfLcdpPublish.deletionSql(plan));
+                String delete = BmfLcdpPublish.deletionSql(plan);
+                if (!delete.isBlank()) {
+                    files.put("script/" + stamp + "/03-delete.sql", delete);
+                }
             }
             setTitle(plan.settings.kind() + " · 发布预览");
             setOKButtonText(execute ? "发布并执行 SQL" : "生成文件");
