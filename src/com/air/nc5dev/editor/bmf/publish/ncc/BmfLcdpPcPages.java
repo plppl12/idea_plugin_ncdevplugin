@@ -50,6 +50,15 @@ final class BmfLcdpPcPages {
             buttons.put("Import", "Excel 导入");
             buttons.put("Export", "Excel 导出");
         }
+        if (settings.features.fetchBill) {
+            buttons.put("FetchBill", "拉单");
+        }
+        if (settings.features.fiPlatform) {
+            buttons.put("FIPlatform", "会计平台");
+        }
+        if (settings.features.sharedWorkflow) {
+            buttons.put("SharedFlow", "共享审批");
+        }
         return buttons;
     }
 

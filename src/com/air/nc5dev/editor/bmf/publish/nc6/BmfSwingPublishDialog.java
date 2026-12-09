@@ -889,7 +889,7 @@ public final class BmfSwingPublishDialog extends DialogWrapper {
             publishing = false;
             if (logDialog != null) logDialog.finish("启动失败 · " + error.getMessage());
             report(project, "发布启动失败", error instanceof Exception ? (Exception) error
-                    : new IllegalStateException(error), null);
+                    : new IllegalStateException(error), null, logDialog);
         }
     }
 
@@ -992,7 +992,7 @@ public final class BmfSwingPublishDialog extends DialogWrapper {
                 if (!file.isValid() || !snapshot.equals(current.get())) {
                     unlock.run();
                     logDialog.finish("预览已过期");
-                    report(project, "预览已过期", new IllegalStateException("BMF 已修改，请重新预览"), null);
+                    report(project, "预览已过期", new IllegalStateException("BMF 已修改，请重新预览"), null, logDialog);
                     return;
                 }
                 execute(project, plan, output, source, backup, replace, backupSuffix, unlock, logDialog);
@@ -1007,8 +1007,8 @@ public final class BmfSwingPublishDialog extends DialogWrapper {
             @Override
             public void onThrowable(@NotNull Throwable error) {
                 unlock.run();
-                logDialog.finish("预览失败 · " + error.getMessage());
-                report(project, "预览失败", error, source);
+                logDialog.finish("预览失败 · 主表单已解锁，可修改后重试");
+                report(project, "预览失败", error, source, logDialog);
             }
         }.queue();
     }
@@ -1101,7 +1101,7 @@ public final class BmfSwingPublishDialog extends DialogWrapper {
                 unlock.run();
                 logDialog.append("执行失败 · " + error.getMessage());
                 logDialog.finish("执行失败 · 主表单已解锁，可修改后重试");
-                report(project, "执行失败", error, source);
+                report(project, "执行失败", error, source, logDialog);
             }
 
             private String backupSummary() {
@@ -1115,6 +1115,14 @@ public final class BmfSwingPublishDialog extends DialogWrapper {
     }
 
     private static void report(Project project, String phase, Throwable error, NCDataSourceVO source) {
+        report(project, phase, error, source, null);
+    }
+
+    /**
+     * 发布阶段的失败写进日志窗，不再另弹堆栈框；非发布阶段的读取/打开失败仍弹明细框。
+     */
+    private static void report(Project project, String phase, Throwable error, NCDataSourceVO source,
+                               PublishLogDialog log) {
         StringWriter stack = new StringWriter();
         error.printStackTrace(new PrintWriter(stack));
         StringBuilder details = new StringBuilder(stack.toString());
@@ -1133,7 +1141,12 @@ public final class BmfSwingPublishDialog extends DialogWrapper {
             if (password != null && !password.isEmpty()) message = message.replace(password, "[已隐藏]");
         }
         com.intellij.openapi.diagnostic.Logger.getInstance(BmfSwingPublishDialog.class).warn(phase + "\n" + message);
-        showDetails(project, phase, message);
+        if (log == null) {
+            showDetails(project, phase, message);
+            return;
+        }
+        // 堆栈里的 JDBC URL / 密码必须先脱敏再写入日志窗。
+        log.appendMultiline("——— " + phase + " · 失败明细 ———\n" + message.stripTrailing());
     }
 
     private static void showDetails(Project project, String phase, String message) {

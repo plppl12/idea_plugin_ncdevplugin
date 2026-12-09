@@ -33,7 +33,7 @@ final class BmfLcdpPublish {
      * 发布脚本目录名：年_月_日_时_分_秒（如 2026_12_08_21_23_07）。
      */
     private static final DateTimeFormatter STAMP = DateTimeFormatter.ofPattern("uuuu_MM_dd_HH_mm_ss");
-    private static final DateTimeFormatter NC_TIMESTAMP = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss");
+    static final DateTimeFormatter NC_TIMESTAMP = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss");
     private static final String RECORD = "lcdp.properties";
 
     /* 界面查询 SQL：只用于插件读取目标库，不属于发布产物，因此内嵌在 Java 中而不是模板文件。
@@ -208,7 +208,15 @@ final class BmfLcdpPublish {
                                         ? BmfLcdpPlan.Layout.valueOf(properties.getProperty("archiveReference")) : null,
                                 flag(properties, "archiveStatus"), flag(properties, "codeRule"),
                                 properties.getProperty("userDefCategory", ""), flag(properties, "openApi"),
-                                flag(properties, "spreadsheet"), flag(properties, "businessFlow")));
+                                flag(properties, "spreadsheet"), flag(properties, "businessFlow")),
+                        new BmfLcdpPlan.Features(flag(properties, "fetchBill"), flag(properties, "outExchange"),
+                                flag(properties, "controlScope"), flag(properties, "sharedWorkflow"),
+                                flag(properties, "mobileEmbed"), flag(properties, "fiPlatform"),
+                                properties.getProperty("fetchSources", ""),
+                                properties.getProperty("controlMode", "333"),
+                                properties.getProperty("mobileClass", ""),
+                                properties.getProperty("mobileCode", ""),
+                                properties.getProperty("mobileName", "")));
                 result.add(new History(path, settings, BmfDdlDialect.valueOf(properties.getProperty("dialect",
                         "ORACLE")),
                         properties.getProperty("state")));
@@ -593,6 +601,8 @@ final class BmfLcdpPublish {
                                         plan.componentName)))
                         .stripTrailing())));
             }
+            // 原本灰色的 6 个特性：按 HOME 官方 IScriptData 补运行时预置数据。
+            result.addAll(BmfLcdpFeatureSql.registrations(plan));
             return result;
         }
         if (settings.kind() == BmfLcdpPlan.Kind.MOBILE) {
@@ -695,7 +705,7 @@ final class BmfLcdpPublish {
     /**
      * CONFIG_JSON 是 BLOB：按方言把 JSON 文本转换为可写库的二进制字面量。
      */
-    private static String blobLiteral(BmfLcdpPlan plan, String json) {
+    static String blobLiteral(BmfLcdpPlan plan, String json) {
         byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
         if (bytes.length > 1900 && (plan.dialect == BmfDdlDialect.ORACLE || plan.dialect == BmfDdlDialect.DM)) {
             throw new IllegalArgumentException("参照展示字段过多，config_json 超过 Oracle VARCHAR2 单次转换上限");
@@ -943,8 +953,8 @@ final class BmfLcdpPublish {
         }
     }
 
-    private static Registration upsert(BmfLcdpPlan plan, String table, String idColumn, String id,
-                                       Map<String, String> fields) {
+    static Registration upsert(BmfLcdpPlan plan, String table, String idColumn, String id,
+                               Map<String, String> fields) {
         Map<String, String> values = new java.util.TreeMap<>(fields);
         values.put("dr", "0");
         values.put("ts", literal(plan, NC_TIMESTAMP.format(plan.generatedAt)));
@@ -961,7 +971,7 @@ final class BmfLcdpPublish {
                         "values", literal(plan, id) + ", " + String.join(", ", values.values()))).stripTrailing()));
     }
 
-    private static final class Registration {
+    static final class Registration {
         final String table;
         final String key;
         final List<String> statements;
@@ -977,7 +987,7 @@ final class BmfLcdpPublish {
         return recordId(plan, "reference");
     }
 
-    private static String recordId(BmfLcdpPlan plan, String kind) {
+    static String recordId(BmfLcdpPlan plan, String kind) {
         return stableId(kind + "/" + plan.settings.module() + "/" + plan.settings.code());
     }
 
@@ -986,7 +996,7 @@ final class BmfLcdpPublish {
         return String.format(Locale.ROOT, "LCDP%016X", id.getLeastSignificantBits());
     }
 
-    private static String literal(BmfLcdpPlan plan, String value) {
+    static String literal(BmfLcdpPlan plan, String value) {
         String quoted = "'" + value.replace("'", "''") + "'";
         if (plan.dialect == BmfDdlDialect.SQLSERVER) {
             return "N" + quoted;
@@ -1007,13 +1017,31 @@ final class BmfLcdpPublish {
         return publish(module, frontend, plan, source, overwrite, backup, clearRegistration, indicator, null);
     }
 
+    /** 所有产物（SQL 脚本、后端源码、前端源码、元数据）统一写入指定的本地输出目录。 */
+    static Path publishTo(Path output, BmfLcdpPlan plan, NCDataSourceVO source, boolean overwrite,
+                          boolean backup, boolean clearRegistration, ProgressIndicator indicator, String backupSuffix)
+            throws Exception {
+        return publish(output, output, output, plan, source, overwrite, backup, clearRegistration, indicator,
+                backupSuffix);
+    }
+
     static Path publish(Path module, Path frontend, BmfLcdpPlan plan, NCDataSourceVO source, boolean overwrite,
                         boolean backup, boolean clearRegistration, ProgressIndicator indicator, String backupSuffix)
             throws Exception {
+        return publish(module, frontend, null, plan, source, overwrite, backup, clearRegistration, indicator,
+                backupSuffix);
+    }
+
+    private static Path publish(Path module, Path frontend, Path output, BmfLcdpPlan plan, NCDataSourceVO source,
+                                boolean overwrite, boolean backup, boolean clearRegistration,
+                                ProgressIndicator indicator, String backupSuffix) throws Exception {
         Path root = module.toRealPath();
         Path frontRoot = frontend.toRealPath();
-        validateOutputs(root, frontRoot, plan.files);
-        validateOutputs(root, frontRoot, plan.extensions);
+        // output 非空时，前端目录也指向同一个输出根，保持生成文件内的相对路径结构。
+        Path codeRoot = output == null ? root : output.toRealPath();
+        Path webRoot = output == null ? frontRoot : codeRoot;
+        validateOutputs(codeRoot, webRoot, plan.files);
+        validateOutputs(codeRoot, webRoot, plan.extensions);
         List<Registration> registrations = registrations(plan);
         List<String> statements = registrations.stream().flatMap(row -> row.statements.stream())
                 .collect(java.util.stream.Collectors.toList());
@@ -1034,7 +1062,7 @@ final class BmfLcdpPublish {
             stage = "写入脚本";
             indicator.setText(stage);
             indicator.checkCanceled();
-            script = newDirectory(root);
+            script = newDirectory(codeRoot);
             if (plan.ddl != null) {
                 Files.writeString(script.resolve("01-schema.sql"), schemaSql, StandardCharsets.UTF_8);
             }
@@ -1050,8 +1078,8 @@ final class BmfLcdpPublish {
             stage = "生成源码";
             indicator.setText(stage);
             indicator.checkCanceled();
-            write(root, frontRoot, plan.files, overwrite);
-            write(root, frontRoot, plan.extensions, false);
+            write(codeRoot, webRoot, plan.files, overwrite);
+            write(codeRoot, webRoot, plan.extensions, false);
             if (connection != null) {
                 if (backup && !statements.isEmpty()) {
                     stage = "备份受影响表";
@@ -1377,6 +1405,18 @@ final class BmfLcdpPublish {
         properties.setProperty("openApi", Boolean.toString(settings.pc.openApi));
         properties.setProperty("spreadsheet", Boolean.toString(settings.pc.spreadsheet));
         properties.setProperty("businessFlow", Boolean.toString(settings.pc.businessFlow));
+        BmfLcdpPlan.Features features = settings.features;
+        properties.setProperty("fetchBill", Boolean.toString(features.fetchBill));
+        properties.setProperty("outExchange", Boolean.toString(features.outExchange));
+        properties.setProperty("controlScope", Boolean.toString(features.controlScope));
+        properties.setProperty("sharedWorkflow", Boolean.toString(features.sharedWorkflow));
+        properties.setProperty("mobileEmbed", Boolean.toString(features.mobileEmbed));
+        properties.setProperty("fiPlatform", Boolean.toString(features.fiPlatform));
+        properties.setProperty("fetchSources", features.fetchSources);
+        properties.setProperty("controlMode", features.controlMode);
+        properties.setProperty("mobileClass", features.mobileClass);
+        properties.setProperty("mobileCode", features.mobileCode);
+        properties.setProperty("mobileName", features.mobileName);
         properties.setProperty("state", state);
         Path temporary = Files.createTempFile(directory, "lcdp-", ".tmp");
         try {

@@ -12,6 +12,9 @@ import org.jetbrains.annotations.Nullable;
 import javax.swing.Action;
 import javax.swing.JComponent;
 import java.awt.BorderLayout;
+import java.io.PrintWriter;
+import java.io.StringWriter;
+import java.sql.SQLException;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.util.Locale;
@@ -101,5 +104,42 @@ public final class PublishLogDialog extends DialogWrapper {
     /** 显示窗口（非模态）。 */
     public void showLog() {
         show();
+    }
+
+    /**
+     * 把失败明细（完整异常链 + JDBC 诊断）以多行文本追加到日志窗。
+     * 发布阶段的错误统一走这里，不再另弹独立堆栈框。
+     */
+    public void appendFailure(String phase, Throwable error) {
+        StringWriter stack = new StringWriter();
+        error.printStackTrace(new PrintWriter(stack));
+        StringBuilder details = new StringBuilder(phase + " · 失败明细");
+        details.append('\n').append(stack.toString().stripTrailing());
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            if (cause instanceof SQLException) {
+                SQLException sql = (SQLException) cause;
+                details.append("\nJDBC 错误码 · ").append(sql.getErrorCode()).append(" · SQLState ")
+                        .append(sql.getSQLState());
+            }
+        }
+        appendMultiline(details.toString());
+    }
+
+    /** 追加一段多行文本：首行带时间戳，后续行保留原始缩进，便于阅读堆栈。 */
+    public void appendMultiline(String text) {
+        if (text == null || text.isEmpty()) return;
+        String stamp = "[" + LocalTime.now().format(TIME) + "] ";
+        String[] lines = text.split("\\R", -1);
+        StringBuilder block = new StringBuilder(lines.length == 0 ? "" : stamp + lines[0]);
+        for (int i = 1; i < lines.length; i++) {
+            block.append('\n').append(lines[i]);
+        }
+        String value = block.toString();
+        Runnable write = () -> {
+            area.append(value + "\n");
+            area.setCaretPosition(area.getDocument().getLength());
+        };
+        if (ApplicationManager.getApplication().isDispatchThread()) write.run();
+        else ApplicationManager.getApplication().invokeLater(write);
     }
 }

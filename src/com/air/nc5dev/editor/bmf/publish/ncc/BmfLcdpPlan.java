@@ -73,6 +73,75 @@ public final class BmfLcdpPlan {
         }
     }
 
+    /**
+     * 官方代码定制中原本灰色的 6 个特性。字段与官方 builder 入参保持一致：
+     * 拉单来源单据类型（pluFetch.srcTypeList）、管控范围管理模式（pluControlScope.selectMode）、
+     * 内嵌移动应用的分类/编码/名称（mobile）。
+     */
+    static final class Features {
+        static final Features DEFAULT = new Features(false, false, false, false, false, false, "", "", "", "", "");
+        final boolean fetchBill;
+        final boolean outExchange;
+        final boolean controlScope;
+        final boolean sharedWorkflow;
+        final boolean mobileEmbed;
+        final boolean fiPlatform;
+        final String fetchSources;
+        final String controlMode;
+        final String mobileClass;
+        final String mobileCode;
+        final String mobileName;
+
+        Features(boolean fetchBill, boolean outExchange, boolean controlScope, boolean sharedWorkflow,
+                 boolean mobileEmbed, boolean fiPlatform, String fetchSources, String controlMode,
+                 String mobileClass, String mobileCode, String mobileName) {
+            if (fetchBill && (fetchSources == null || !fetchSources.matches("[A-Za-z0-9_,]{1,200}"))) {
+                throw new IllegalArgumentException("拉单需要填写来源单据类型编码（多个用逗号分隔）");
+            }
+            if (controlScope && (controlMode == null || !controlMode.matches("[1-7]{3}"))) {
+                throw new IllegalArgumentException("管控范围管理模式为 3 位 1-7 数字，例如 333");
+            }
+            if (mobileEmbed && ((mobileClass == null || !mobileClass.matches("[A-Za-z0-9_]{1,50}"))
+                    || (mobileCode == null || !mobileCode.matches("[A-Za-z0-9_]{1,50}"))
+                    || (mobileName == null || mobileName.isBlank()))) {
+                throw new IllegalArgumentException("内嵌移动应用需要填写移动应用分类、编码和名称");
+            }
+            this.fetchBill = fetchBill;
+            this.outExchange = outExchange;
+            this.controlScope = controlScope;
+            this.sharedWorkflow = sharedWorkflow;
+            this.mobileEmbed = mobileEmbed;
+            this.fiPlatform = fiPlatform;
+            this.fetchSources = fetchSources == null ? "" : fetchSources.trim();
+            this.controlMode = controlMode == null ? "" : controlMode.trim();
+            this.mobileClass = mobileClass == null ? "" : mobileClass.trim();
+            this.mobileCode = mobileCode == null ? "" : mobileCode.trim();
+            this.mobileName = mobileName == null ? "" : mobileName.trim();
+        }
+
+        boolean any() {
+            return fetchBill || outExchange || controlScope || sharedWorkflow || mobileEmbed || fiPlatform;
+        }
+
+        @Override
+        public boolean equals(Object value) {
+            if (!(value instanceof Features)) return false;
+            Features other = (Features) value;
+            return fetchBill == other.fetchBill && outExchange == other.outExchange
+                    && controlScope == other.controlScope && sharedWorkflow == other.sharedWorkflow
+                    && mobileEmbed == other.mobileEmbed && fiPlatform == other.fiPlatform
+                    && fetchSources.equals(other.fetchSources) && controlMode.equals(other.controlMode)
+                    && mobileClass.equals(other.mobileClass) && mobileCode.equals(other.mobileCode)
+                    && mobileName.equals(other.mobileName);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(fetchBill, outExchange, controlScope, sharedWorkflow, mobileEmbed, fiPlatform,
+                    fetchSources, controlMode, mobileClass, mobileCode, mobileName);
+        }
+    }
+
     static final class PcOptions {
         final FunctionType functionType;
         final String menuCode;
@@ -220,6 +289,7 @@ public final class BmfLcdpPlan {
         private final String menuParent;
         private final String billType;
         final PcOptions pc;
+        final Features features;
 
         Settings(Kind kind, Layout layout, String module, String code, String name, String javaPackage,
                  String codeField, String nameField, String parentField, boolean front, boolean java,
@@ -227,13 +297,21 @@ public final class BmfLcdpPlan {
                  String orgType, String menuParent, String billType) {
             this(kind, layout, module, code, name, javaPackage, codeField, nameField, parentField, front, java, vo,
                     metadata, ddl, moduleCode, appCategory, orgType, menuParent, billType,
-                    new PcOptions(FunctionType.BUSINESS, "", ""));
+                    new PcOptions(FunctionType.BUSINESS, "", ""), Features.DEFAULT);
         }
 
         Settings(Kind kind, Layout layout, String module, String code, String name, String javaPackage,
                  String codeField, String nameField, String parentField, boolean front, boolean java,
                  boolean vo, boolean metadata, boolean ddl, String moduleCode, String appCategory,
                  String orgType, String menuParent, String billType, PcOptions pc) {
+            this(kind, layout, module, code, name, javaPackage, codeField, nameField, parentField, front, java, vo,
+                    metadata, ddl, moduleCode, appCategory, orgType, menuParent, billType, pc, Features.DEFAULT);
+        }
+
+        Settings(Kind kind, Layout layout, String module, String code, String name, String javaPackage,
+                 String codeField, String nameField, String parentField, boolean front, boolean java,
+                 boolean vo, boolean metadata, boolean ddl, String moduleCode, String appCategory,
+                 String orgType, String menuParent, String billType, PcOptions pc, Features features) {
             if (kind == null || layout == null || !module.matches("[A-Za-z][A-Za-z0-9_]*")
                     || !code.matches("[A-Za-z0-9_]{1,50}") || name.isBlank()
                     || !SourceVersion.isName(javaPackage) || !javaPackage.startsWith("nccloud.web.")) {
@@ -284,6 +362,27 @@ public final class BmfLcdpPlan {
             this.menuParent = menuParent;
             this.billType = billType;
             this.pc = Objects.requireNonNull(pc);
+            this.features = Objects.requireNonNull(features);
+            if (features.any() && kind != Kind.DESKTOP) {
+                throw new IllegalArgumentException("拉单、外部交换、管控范围、共享财务工作流、内嵌移动应用和会计平台仅支持桌面代码定制");
+            }
+            // 官方 builder 的依赖关系：拉单/外部交换/共享财务工作流/会计平台均要求单据特性，
+            // 共享财务工作流与会计平台进一步依赖审批流；移动应用依赖审批流且不支持树卡界面。
+            if (features.fetchBill && billType.isBlank()) {
+                throw new IllegalArgumentException("拉单插件依赖单据特性，请填写单据类型编码");
+            }
+            if (features.outExchange && billType.isBlank()) {
+                throw new IllegalArgumentException("外部交换平台需要单据类型编码");
+            }
+            if (features.sharedWorkflow && (!pc.approvalFlow || billType.isBlank())) {
+                throw new IllegalArgumentException("工作流（共享财务）需要启用审批流并设置单据类型编码");
+            }
+            if (features.fiPlatform && (!pc.approvalFlow || billType.isBlank())) {
+                throw new IllegalArgumentException("会计平台需要启用审批流并设置单据类型编码");
+            }
+            if (features.mobileEmbed && (layout == Layout.TREE_CARD || !pc.approvalFlow || billType.isBlank())) {
+                throw new IllegalArgumentException("内嵌移动应用不支持树卡界面，且需要启用审批流和单据特性");
+            }
             if (kind == Kind.DESKTOP && pc.listDetails && layout != Layout.MASTER_DETAIL) {
                 throw new IllegalArgumentException("列表子表明细需要使用主从表页面");
             }
@@ -405,13 +504,13 @@ public final class BmfLcdpPlan {
                     Objects.equals(appCategory, other.appCategory) &&
                     Objects.equals(orgType, other.orgType) &&
                     Objects.equals(menuParent, other.menuParent) &&
-                    Objects.equals(billType, other.billType) && pc.equals(other.pc);
+                    Objects.equals(billType, other.billType) && pc.equals(other.pc) && features.equals(other.features);
         }
 
         @Override
         public int hashCode() {
             return Objects.hash(kind, layout, module, code, name, javaPackage, codeField, nameField, parentField,
-                    front, java, vo, metadata, ddl, moduleCode, appCategory, orgType, menuParent, billType, pc);
+                    front, java, vo, metadata, ddl, moduleCode, appCategory, orgType, menuParent, billType, pc, features);
         }
 
 
@@ -576,6 +675,7 @@ public final class BmfLcdpPlan {
                 ? BmfLcdpBusinessFlow.read(model, root, settings) : null;
         BmfLcdpPlan plan = new BmfLcdpPlan(settings, component, componentName, dialect, entity(model, root), bodies,
                 aggregateClass, legacyRuntime, businessFlow);
+        BmfLcdpFeatures.validate(model, plan);
         if (settings.kind() == Kind.DESKTOP && !settings.pc.userDefCategory.isBlank()
                 && plan.userDefEntities().isEmpty()) {
             throw new IllegalArgumentException("当前 BMF 的主实体和子表没有自定义项属性");
@@ -610,6 +710,7 @@ public final class BmfLcdpPlan {
         if (settings.ddl()) {
             plan.ddl = BmfCanvasCodeGeneration.ddlPlan(model, dialect);
         }
+        BmfLcdpFeatures.generate(plan);
         return plan;
     }
 

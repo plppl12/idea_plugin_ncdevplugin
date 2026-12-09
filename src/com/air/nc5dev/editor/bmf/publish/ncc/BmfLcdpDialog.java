@@ -19,6 +19,8 @@ import com.air.nc5dev.vo.NCDataSourceVO;
 import com.intellij.diff.DiffContentFactory;
 import com.intellij.diff.DiffManager;
 import com.intellij.diff.requests.SimpleDiffRequest;
+import com.intellij.openapi.fileChooser.FileChooser;
+import com.intellij.openapi.fileChooser.FileChooserDescriptorFactory;
 import com.intellij.openapi.progress.ProgressIndicator;
 import com.intellij.openapi.progress.ProgressManager;
 import com.intellij.openapi.progress.Task;
@@ -82,6 +84,18 @@ public final class BmfLcdpDialog extends DialogWrapper {
     private final JBCheckBox userDefFeature = new JBCheckBox("自定义项");
     private final JBCheckBox openApi = new JBCheckBox("OpenAPI");
     private final JBCheckBox businessFlow = new JBCheckBox("业务流");
+    // 官方 HOME 中原本灰色的 6 个特性，按 lcdp_codecreater 的 builder 入参接入。
+    private final JBCheckBox fetchBill = new JBCheckBox("拉单");
+    private final JBCheckBox outExchange = new JBCheckBox("外部交换平台");
+    private final JBCheckBox controlScope = new JBCheckBox("管控范围");
+    private final JBCheckBox sharedWorkflow = new JBCheckBox("工作流（共享财务）");
+    private final JBCheckBox mobileEmbed = new JBCheckBox("移动应用");
+    private final JBCheckBox fiPlatform = new JBCheckBox("会计平台");
+    private final JBTextField fetchSources = new JBTextField(22);
+    private final JBTextField controlMode = new JBTextField("333", 6);
+    private final JBTextField mobileClass = new JBTextField(18);
+    private final JBTextField mobileCode = new JBTextField(18);
+    private final JBTextField mobileName = new JBTextField(18);
     private final ComboBox<String> archiveReference = new ComboBox<>(new String[]{"不生成", "表型", "树型", "树表型"});
     private static final BmfLcdpPlan.Layout[] ARCHIVE_TYPES = {null, BmfLcdpPlan.Layout.GRID,
             BmfLcdpPlan.Layout.TREE_CARD, BmfLcdpPlan.Layout.TREE_GRID};
@@ -100,9 +114,12 @@ public final class BmfLcdpDialog extends DialogWrapper {
     private final JBTextField backupSuffix = new JBTextField(DatabaseTableBackup.defaultSuffix(), 22);
     private final ComboBox<BmfDdlDialect> dialect = new ComboBox<>(BmfDdlDialect.values());
     private final DatabaseTargetPicker dataSource;
+    /** SQL、源码、元数据统一输出目录；默认模块根目录，可手工录入或用按钮选择。 */
+    private final JBTextField output = new JBTextField(24);
+    private final DefaultListModel<BmfLcdpPublish.History> historyModel = new DefaultListModel<>();
     private final String label;
     private final String component;
-    private final List<BmfLcdpPublish.History> history;
+    private List<BmfLcdpPublish.History> history;
     private final String snapshot;
     private int orgTypeRequest;
     private BmfLcdpPlan plan;
@@ -152,7 +169,19 @@ public final class BmfLcdpDialog extends DialogWrapper {
         dialect.setSelectedItem(detected == null ? BmfDdlDialect.preferred(project) : detected);
         var model = BmfCanvasDocument.read(snapshot);
         component = attr(model.root(), "id");
-        history = BmfLcdpPublish.history(root, kind, component);
+        String outputKey = "nc.bmf.lcdp.output." + kind.name();
+        String savedOutput = preferences.getValue(outputKey);
+        output.setText(savedOutput == null || savedOutput.isBlank() ? root.toString() : savedOutput);
+        output.getDocument().addDocumentListener(new javax.swing.event.DocumentListener() {
+            @Override public void insertUpdate(javax.swing.event.DocumentEvent event) { outputChanged(); }
+            @Override public void removeUpdate(javax.swing.event.DocumentEvent event) { outputChanged(); }
+            @Override public void changedUpdate(javax.swing.event.DocumentEvent event) { outputChanged(); }
+            private void outputChanged() {
+                preferences.setValue(outputKey, output.getText().trim());
+                reloadHistory();
+            }
+        });
+        reloadHistory();
         var head = model.mainEntity();
         label = BmfCanvasDocument.label(model.root());
         module.setText(attr(model.root(), "ownModule"));
@@ -312,18 +341,39 @@ public final class BmfLcdpDialog extends DialogWrapper {
         }
         tabs.addTab("页面配置", page.getPanel());
         if (kind == BmfLcdpPlan.Kind.DESKTOP) {
-            tabs.addTab("参数配置", FormBuilder.createFormBuilder()
+            FormBuilder parameters = FormBuilder.createFormBuilder()
                     .addLabeledComponent("单据类型编码", billType)
                     .addComponent(listDetails).addComponent(embeddedReports)
                     .addLabeledComponent("档案参照", archiveReference).addComponent(archiveStatus)
-                    .addLabeledComponent("用户定义属性组分类", userDefCategory).getPanel());
+                    .addLabeledComponent("用户定义属性组分类", userDefCategory)
+                    .addLabeledComponent("拉单来源单据类型（逗号分隔）", fetchSources)
+                    .addLabeledComponent("管控范围管理模式（如 333）", controlMode)
+                    .addLabeledComponent("移动应用分类", mobileClass)
+                    .addLabeledComponent("移动应用编码", mobileCode)
+                    .addLabeledComponent("移动应用名称", mobileName);
+            tabs.addTab("参数配置", parameters.getPanel());
         }
         JPanel backupRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 0));
         backupRow.setOpaque(false);
         backupRow.add(backup);
         backupRow.add(new JLabel("备份表名后缀："));
         backupRow.add(backupSuffix);
+        JButton browse = new JButton("选择…");
+        browse.addActionListener(event -> {
+            var descriptor = FileChooserDescriptorFactory.createSingleFolderDescriptor();
+            descriptor.setTitle("选择代码定制输出目录");
+            VirtualFile selected = FileChooser.chooseFile(descriptor, project, null);
+            if (selected != null) {
+                output.setText(selected.getPath());
+                reloadHistory();
+            }
+        });
+        JPanel outputRow = new JPanel(new BorderLayout(6, 0));
+        outputRow.setOpaque(false);
+        outputRow.add(output, BorderLayout.CENTER);
+        outputRow.add(browse, BorderLayout.EAST);
         tabs.addTab("下载范围", FormBuilder.createFormBuilder()
+                .addLabeledComponent("输出目录（SQL / 代码 / 元数据）", outputRow)
                 .addComponent(front).addComponent(backend).addComponent(vo).addComponent(metadata).addComponent(ddl)
                 .addLabeledComponent("数据库方言", dialect)
                 .addComponent(execute).addComponent(backupRow).getPanel());
@@ -333,7 +383,7 @@ public final class BmfLcdpDialog extends DialogWrapper {
                     .addLabeledComponent("Java 包名", javaPackage).getPanel());
         }
 
-        JBList<BmfLcdpPublish.History> records = new JBList<>(history);
+        JBList<BmfLcdpPublish.History> records = new JBList<>(historyModel);
         records.setSelectionMode(javax.swing.ListSelectionModel.SINGLE_SELECTION);
         JButton load = new JButton("载入所选记录");
         load.setEnabled(false);
@@ -379,18 +429,32 @@ public final class BmfLcdpDialog extends DialogWrapper {
         addFeature(options, archiveFeature, "提供档案必备的属性和特征，可配置生成的参照类型以及档案启用和停用。", description, prompt);
         addFeature(options, codeRule, "支持按照编码规则生成单据编码。", description, prompt);
         addFeature(options, approvalFlow, "支持按照设定的审批流程进行审批业务。", description, prompt);
-        addFeature(options, unavailableFeature("拉单"), "支持从来源单据生成当前应用的单据。", description, prompt);
+        addFeature(options, fetchBill, "支持从来源单据生成当前应用的单据，需要配置来源单据类型与主 AggVO 映射。", description, prompt);
         addFeature(options, openApi, "支持通过开放 API 调用应用，包括单据查询和维护。", description, prompt);
-        addFeature(options, unavailableFeature("外部交换平台"), "支持通过外部交换平台调用应用。", description, prompt);
+        addFeature(options, outExchange, "支持通过外部交换平台调用应用，需要单据类型并注册 PfxxPlugin。", description, prompt);
         addFeature(options, userDefFeature, "将元数据中的自定义项注册到系统，实施人员可按需修改模板中的自定义项。", description, prompt);
-        addFeature(options, unavailableFeature("管控范围"), "同时生成全局、集团、组织三个节点，并与当前节点共用前端和后端代码。选择移动应用时只生成一套移动代码。",
+        addFeature(options, controlScope, "同时生成全局、集团、组织三个节点，并与当前节点共用前端和后端代码。需要 IBDObject 映射及 BDMODE/URC 标签。",
                 description, prompt);
-        addFeature(options, unavailableFeature("工作流（共享财务）"), "按共享中心的方式，支持按照设定的工作流程处理业务。", description, prompt);
-        addFeature(options, unavailableFeature("移动应用"), "根据 Web 应用生成移动代码，并带上移动端支持的已选特性，例如单据、审批流和附件管理。", description,
+        addFeature(options, sharedWorkflow, "按共享中心的方式，支持按照设定的工作流程处理业务，依赖审批流与单据特性。", description, prompt);
+        addFeature(options, mobileEmbed, "根据 Web 应用生成移动代码，并带上移动端支持的已选特性，例如单据、审批流和附件管理。", description,
                 prompt);
-        addFeature(options, unavailableFeature("会计平台"), "生成应用节点对接会计平台的代码和脚本。", description, prompt);
+        addFeature(options, fiPlatform, "生成应用节点对接会计平台的代码和脚本，依赖审批流与单据特性。", description, prompt);
         addFeature(options, businessFlow, "支持按照设定的业务流程进行业务流转，需要审批流、已注册的单据类型和业务类型参照映射。", description, prompt);
 
+        // 官方依赖：拉单/外部交换依赖单据特性；共享财务工作流/会计平台/移动应用依赖审批流+单据特性。
+        for (JBCheckBox feature : List.of(fetchBill, outExchange)) {
+            feature.addItemListener(event -> {
+                if (feature.isSelected()) billFeature.setSelected(true);
+            });
+        }
+        for (JBCheckBox feature : List.of(sharedWorkflow, fiPlatform, mobileEmbed)) {
+            feature.addItemListener(event -> {
+                if (feature.isSelected()) {
+                    billFeature.setSelected(true);
+                    approvalFlow.setSelected(true);
+                }
+            });
+        }
         JPanel panel = new JPanel(new BorderLayout(0, JBUI.scale(8)));
         panel.add(options, BorderLayout.NORTH);
         panel.add(description, BorderLayout.CENTER);
@@ -1116,6 +1180,25 @@ public final class BmfLcdpDialog extends DialogWrapper {
         }
     }
 
+    /** 输出目录变化后重新载入该目录下的本地发布记录，历史与产物始终在同一目录。 */
+    private void reloadHistory() {
+        List<BmfLcdpPublish.History> loaded = List.of();
+        String path = output.getText().trim();
+        if (!path.isEmpty()) {
+            try {
+                loaded = BmfLcdpPublish.history(Path.of(path).toAbsolutePath().normalize(), kind, component);
+            } catch (Exception error) {
+                com.intellij.openapi.diagnostic.Logger.getInstance(BmfLcdpDialog.class)
+                        .warn("读取代码定制本地历史失败", error);
+            }
+        }
+        history = loaded;
+        historyModel.clear();
+        for (var item : loaded) {
+            historyModel.addElement(item);
+        }
+    }
+
     private void restore(BmfLcdpPlan.Settings settings) {
         layout.setSelectedItem(settings.layout());
         module.setText(settings.module());
@@ -1153,6 +1236,18 @@ public final class BmfLcdpDialog extends DialogWrapper {
         vo.setSelected(settings.vo());
         metadata.setSelected(settings.metadata());
         ddl.setSelected(settings.ddl());
+        BmfLcdpPlan.Features features = settings.features;
+        fetchBill.setSelected(features.fetchBill);
+        outExchange.setSelected(features.outExchange);
+        controlScope.setSelected(features.controlScope);
+        sharedWorkflow.setSelected(features.sharedWorkflow);
+        mobileEmbed.setSelected(features.mobileEmbed);
+        fiPlatform.setSelected(features.fiPlatform);
+        fetchSources.setText(features.fetchSources);
+        controlMode.setText(features.controlMode);
+        mobileClass.setText(features.mobileClass);
+        mobileCode.setText(features.mobileCode);
+        mobileName.setText(features.mobileName);
     }
 
     @Override
@@ -1212,7 +1307,11 @@ public final class BmfLcdpDialog extends DialogWrapper {
                             archiveFeature.isSelected() ? ARCHIVE_TYPES[archiveReference.getSelectedIndex()] : null,
                             archiveFeature.isSelected() && archiveStatus.isSelected(), codeRule.isSelected(),
                             userDefFeature.isSelected() ? userDefCategory.getText().trim() : "",
-                            openApi.isSelected(), spreadsheet.isSelected(), businessFlow.isSelected()));
+                            openApi.isSelected(), spreadsheet.isSelected(), businessFlow.isSelected()),
+                    new BmfLcdpPlan.Features(fetchBill.isSelected(), outExchange.isSelected(),
+                            controlScope.isSelected(), sharedWorkflow.isSelected(), mobileEmbed.isSelected(),
+                            fiPlatform.isSelected(), fetchSources.getText().trim(), controlMode.getText().trim(),
+                            mobileClass.getText().trim(), mobileCode.getText().trim(), mobileName.getText().trim()));
             String home = ProjectNCConfigUtil.getNCHomePath(project);
             BmfLcdpPlan generated = BmfLcdpPlan.prepare(snapshot, settings, (BmfDdlDialect) dialect.getSelectedItem(),
                     BmfLcdpRuntime.usesLegacyActions(home));
@@ -1247,11 +1346,26 @@ public final class BmfLcdpDialog extends DialogWrapper {
             }
             boolean backup = execute && formBackupSelected();
             String backupSuffix = backupSuffixText();
+            Path outputDir;
+            try {
+                String path = output.getText().trim();
+                if (path.isEmpty()) {
+                    throw new IllegalArgumentException("请指定输出目录");
+                }
+                outputDir = Path.of(path).toAbsolutePath().normalize();
+                if (!Files.isDirectory(outputDir)) {
+                    throw new IllegalArgumentException("输出目录不存在：" + outputDir);
+                }
+                outputDir = outputDir.toRealPath();
+            } catch (Exception error) {
+                parameterError(error.getMessage(), output);
+                return;
+            }
             publishing = true;
             logDialog = new PublishLogDialog(project, label + " · 发布日志");
             logDialog.start(kind + " · " + (execute ? "发布并执行 SQL" : "生成文件"));
             logDialog.showLog();
-            Preview preview = new Preview(project, root, frontend, plan, execute, source, backup, backupSuffix);
+            Preview preview = new Preview(project, outputDir, plan, execute, source, backup, backupSuffix);
             logDialog.append("预览已生成，等待确认");
             if (!preview.showAndGet()) {
                 publishing = false;
@@ -1260,17 +1374,20 @@ public final class BmfLcdpDialog extends DialogWrapper {
             }
             if (!file.isValid() || !snapshot.equals(snapshotSupplier.get())) {
                 publishing = false;
-                logDialog.finish("BMF 已修改，预览已过期");
-                Messages.showErrorDialog(project, "BMF 已修改，请重新生成预览", kind.toString());
+                logDialog.finish("预览失败 · BMF 已修改，主表单已解锁，可修改后重试");
+                logDialog.append("预览失败 · BMF 已修改，请重新生成预览");
                 return;
             }
             boolean overwrite = preview.overwrite.isSelected();
             boolean clear = execute && preview.clearRegistration.isSelected();
-            runPublish(plan, source, execute, overwrite, backup, clear, backupSuffix);
+            runPublish(plan, outputDir, source, execute, overwrite, backup, clear, backupSuffix);
         } catch (Throwable error) {
             publishing = false;
-            if (logDialog != null) logDialog.finish("发布启动失败 · " + error.getMessage());
-            Messages.showErrorDialog(project, error.getMessage(), kind + " · 发布失败");
+            if (logDialog != null) {
+                logDialog.appendFailure(kind + " · 发布启动失败", error);
+                logDialog.finish("发布启动失败 · 主表单已解锁，可修改后重试");
+            }
+            com.intellij.openapi.diagnostic.Logger.getInstance(BmfLcdpDialog.class).warn(kind + " · 发布启动失败", error);
         }
     }
 
@@ -1278,8 +1395,8 @@ public final class BmfLcdpDialog extends DialogWrapper {
     private boolean formBackupSelected() { return backup.isSelected(); }
     private String backupSuffixText() { return backupSuffix.getText().trim(); }
 
-    private void runPublish(BmfLcdpPlan plan, NCDataSourceVO source, boolean execute, boolean overwrite,
-                            boolean backup, boolean clear, String suffix) {
+    private void runPublish(BmfLcdpPlan plan, Path outputDir, NCDataSourceVO source, boolean execute,
+                            boolean overwrite, boolean backup, boolean clear, String suffix) {
         new Task.Backgroundable(project, kind + " · 发布", true) {
             private Path result;
 
@@ -1288,7 +1405,7 @@ public final class BmfLcdpDialog extends DialogWrapper {
                 try {
                     logDialog.append(execute ? "开始执行发布 SQL" : "开始生成文件");
                     ProgressIndicator logged = new LoggingProgressIndicator(indicator, logDialog);
-                    result = BmfLcdpPublish.publish(root, frontend, plan, source, overwrite, backup, clear,
+                    result = BmfLcdpPublish.publishTo(outputDir, plan, source, overwrite, backup, clear,
                             logged, suffix);
                 } catch (Exception error) {
                     throw new IllegalStateException(error.getMessage(), error);
@@ -1314,9 +1431,9 @@ public final class BmfLcdpDialog extends DialogWrapper {
             @Override
             public void onThrowable(@NotNull Throwable error) {
                 publishing = false;
-                logDialog.append("发布失败 · " + error.getMessage());
+                logDialog.appendFailure(kind + " · 发布失败", error);
                 logDialog.finish("发布失败 · 主表单已解锁，可修改后重试");
-                Messages.showErrorDialog(project, error.getMessage(), kind + " · 发布失败");
+                com.intellij.openapi.diagnostic.Logger.getInstance(BmfLcdpDialog.class).warn(kind + " · 发布失败", error);
             }
         }.queue();
     }
@@ -1330,8 +1447,19 @@ public final class BmfLcdpDialog extends DialogWrapper {
 
     private void parameterError(String message, JComponent field) {
         var tabs = (JTabbedPane) javax.swing.SwingUtilities.getAncestorOfClass(JTabbedPane.class, field);
-        if (tabs != null && tabs.indexOfTab("参数配置") >= 0) {
-            tabs.setSelectedIndex(tabs.indexOfTab("参数配置"));
+        if (tabs != null) {
+            int index = tabs.indexOfTab("参数配置");
+            if (index < 0) {
+                for (int i = 0; i < tabs.getTabCount(); i++) {
+                    if (javax.swing.SwingUtilities.isDescendingFrom(field, tabs.getComponentAt(i))) {
+                        index = i;
+                        break;
+                    }
+                }
+            }
+            if (index >= 0) {
+                tabs.setSelectedIndex(index);
+            }
         }
         setErrorText(message, field);
     }
@@ -1384,7 +1512,6 @@ public final class BmfLcdpDialog extends DialogWrapper {
         private final JBCheckBox overwrite = new JBCheckBox("覆盖已有生成文件");
         private final Project project;
         private final Path root;
-        private final Path frontend;
         private final Map<String, String> files;
         private final String target;
         /**
@@ -1392,12 +1519,11 @@ public final class BmfLcdpDialog extends DialogWrapper {
          */
         private final String stamp;
 
-        Preview(Project project, Path root, Path frontend, BmfLcdpPlan plan, boolean execute, NCDataSourceVO source,
+        Preview(Project project, Path output, BmfLcdpPlan plan, boolean execute, NCDataSourceVO source,
                 boolean backup, String backupSuffix) {
             super(project);
             this.project = project;
-            this.root = root;
-            this.frontend = frontend;
+            this.root = output;
             this.stamp = BmfLcdpPublish.scriptStamp(plan.generatedAt);
             target = execute ? DatabaseTargetPicker.label(source)
                     + (backup ? " · 执行 SQL 前备份受影响表 · 表名后缀 "
@@ -1468,8 +1594,7 @@ public final class BmfLcdpDialog extends DialogWrapper {
             split.setResizeWeight(0.35);
             JPanel panel = new JPanel(new BorderLayout(6, 6));
             panel.add(FormBuilder.createFormBuilder().addComponent(new JBLabel("目标 · " + target))
-                    .addComponent(new JBLabel("输出模块 · " + root))
-                    .addComponent(new JBLabel("前端项目 · " + frontend)).getPanel(), BorderLayout.NORTH);
+                    .addComponent(new JBLabel("输出目录 · " + root)).getPanel(), BorderLayout.NORTH);
             panel.add(split, BorderLayout.CENTER);
             JPanel controls = new JPanel(new BorderLayout());
             JPanel options = new JPanel(new java.awt.FlowLayout(java.awt.FlowLayout.LEADING));
@@ -1483,7 +1608,7 @@ public final class BmfLcdpDialog extends DialogWrapper {
         }
 
         private Path resolve(String name) {
-            return BmfLcdpPublish.outputRoot(root, frontend, name).resolve(name);
+            return root.resolve(name);
         }
     }
 }

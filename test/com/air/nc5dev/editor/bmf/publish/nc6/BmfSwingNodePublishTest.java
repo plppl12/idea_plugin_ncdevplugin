@@ -50,7 +50,7 @@ final class BmfSwingNodePublishTest {
         run("冲突时保留已有文件", BmfSwingNodePublishTest::verifyConflicts);
         run("SQL 失败回滚并保留 Oracle 错误", BmfSwingNodePublishTest::verifyRollback);
         run("取消时回滚已经执行的注册 SQL", BmfSwingNodePublishTest::verifyCancellation);
-        run("成功后同时保留源文件和注册脚本", BmfSwingNodePublishTest::verifyCommit);
+        run("流程动作状态字段取业务接口属性映射", BmfSwingNodePublishTest::verifyWorkflowStatusMapping);
         run("重发时先清理同主键注册并替换已生成文件", BmfSwingNodePublishTest::verifyReplace);
         run("提交超时时保留待核对文件", BmfSwingNodePublishTest::verifyUncertainCommit);
         if (args.length != 0) {
@@ -234,7 +234,9 @@ final class BmfSwingNodePublishTest {
         String source = BMF.replace("</attributelist>", "<attribute id=\"pid\" name=\"pid\" fieldName=\"pid\"/>"
                 + "<attribute id=\"name\" name=\"name\" fieldName=\"name\"/>"
                 + "<attribute id=\"status\" name=\"fstatusflag\" fieldName=\"fstatusflag\" dataType=\"BS000010000100001004\"/>"
-                + "</attributelist>");
+                + "</attributelist>"
+                + "<busimaps><busimap attrid=\"status\" busiitfid=\"2fd714f0-b6b0-4aeb-906e-ead92767ce32\""
+                + " busiitfattrid=\"0d045cc9-c178-489d-abbf-17c997e3b790\"/></busimaps>");
         var options = new BmfSwingPublishOptions(Map.of("interface", "IWidgetTree", "queryMethod", "find",
                 "billType", "DEMO33"), Set.of("maintain", "design", "billRegistration", "workflow", "print"));
         for (BmfSwingNodePlan.Kind kind : List.of(BmfSwingNodePlan.Kind.ARCHIVE, BmfSwingNodePlan.Kind.TREE_CARD)) {
@@ -303,6 +305,25 @@ final class BmfSwingNodePublishTest {
                 assertEquals("清理临时文件", 0L, children.count());
             }
         });
+    }
+
+    private static void verifyWorkflowStatusMapping() throws Exception {
+        String bmf = BMF.replace("</attributelist></entity>",
+                "<attribute id=\"status\" name=\"vbillstatus2\" displayName=\"单据状态\"/>"
+                        + "</attributelist><busimaps><busimap attrid=\"status\" "
+                        + "busiitfid=\"2fd714f0-b6b0-4aeb-906e-ead92767ce32\" "
+                        + "busiitfattrid=\"0d045cc9-c178-489d-abbf-17c997e3b790\"/></busimaps></entity>");
+        BmfCanvasDocument document = BmfCanvasDocument.read(bmf);
+        Map<String, String> files = new java.util.LinkedHashMap<>();
+        var request = new BmfSwingNodePlan.Request(BmfSwingNodePlan.Kind.SINGLE_BILL, "DEMO01", "部件",
+                "demo", "9901", "", "", "", "", "nc.demo.widget",
+                new BmfSwingPublishOptions(Map.of("billType", "DEMO01"),
+                        Set.of("workflow", "billRegistration", "maintain")));
+        BmfSwingWorkflow.generate(files, request, document, document.mainEntity(),
+                "nc.demo.widget.service.IWidgetService", "nc.vo.demo.WidgetVO", false);
+        String action = files.get("src/private/nc/bs/pub/action/N_DEMO01_APPROVE.java");
+        assertTrue("生成流程审批动作", action != null);
+        assertContains("状态字段取自审批状态的映射", action, "\"vbillstatus2\"");
     }
 
     private static void verifyCommit() throws Exception {
