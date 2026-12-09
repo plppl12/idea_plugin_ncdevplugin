@@ -1823,6 +1823,7 @@ final class BmfCanvasPanel extends JPanel {
         // Keep editing during the query; the diff is computed from the latest draft once the snapshot arrives.
         new Task.Backgroundable(project, "读取数据库元数据快照", true) {
             private BmfDatabaseMetadata.Snapshot snapshot;
+            private Map<String, String> refLabels = Map.of();
 
             @Override
             public void run(@NotNull ProgressIndicator indicator) {
@@ -1830,11 +1831,48 @@ final class BmfCanvasPanel extends JPanel {
                     indicator.checkCanceled();
                     snapshot = BmfDatabaseMetadata.snapshot(project, source, id);
                     indicator.checkCanceled();
+                    Set<String> ids = new LinkedHashSet<>();
+                    collectReferenceIds(document.nodes(), ids);
+                    collectReferenceIds(snapshot.document.nodes(), ids);
+                    if (!ids.isEmpty()) {
+                        indicator.checkCanceled();
+                        try {
+                            BmfReferenceLookup.Result result =
+                                    BmfReferenceLookup.load(project, file, ids, indicator);
+                            Map<String, String> labels = new LinkedHashMap<>();
+                            for (String refId : ids) labels.put(refId, readableRefLabel(refId, result));
+                            refLabels = labels;
+                        } catch (ProcessCanceledException canceled) {
+                            throw canceled;
+                        } catch (Exception error) {
+                            // 引用标签只是展示增强，查询失败时退回原始 refId，不影响差异对比。
+                            LogUtil.error("解析 BMF 引用标签失败", error);
+                            refLabels = Map.of();
+                        }
+                    }
                 } catch (ProcessCanceledException canceled) {
                     throw canceled;
                 } catch (Exception error) {
                     throw new IllegalStateException(error.getMessage(), error);
                 }
+            }
+
+            private void collectReferenceIds(List<Element> nodes, Set<String> ids) {
+                for (Element node : nodes) {
+                    if (!BmfCanvasDocument.isReference(node)) continue;
+                    String refId = attr(node, "refId").trim();
+                    if (!refId.isEmpty()) ids.add(refId);
+                }
+            }
+
+            private String readableRefLabel(String refId, BmfReferenceLookup.Result result) {
+                List<BmfReferenceLookup.Match> matches = result.matches(refId);
+                if (matches.isEmpty()) return refId;
+                BmfReferenceLookup.Match match = matches.get(0);
+                for (String candidate : new String[]{match.name, match.code, match.className}) {
+                    if (candidate != null && !candidate.trim().isEmpty()) return candidate.trim();
+                }
+                return refId;
             }
 
             @Override
@@ -1844,7 +1882,8 @@ final class BmfCanvasPanel extends JPanel {
                 boolean newer = snapshot.version > currentVersion;
                 List<BmfDatabaseDiff.Change> changes;
                 try {
-                    changes = BmfDatabaseDiff.compare(document, snapshot.document);
+                    changes = BmfDatabaseDiff.compare(document, snapshot.document,
+                            refId -> refLabels.getOrDefault(refId, refId));
                 } catch (RuntimeException error) {
                     LogUtil.error("对比数据库 BMF 失败", error);
                     status.setText("对比失败：" + error.getMessage());

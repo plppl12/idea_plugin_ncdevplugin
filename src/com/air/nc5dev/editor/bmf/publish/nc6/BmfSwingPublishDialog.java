@@ -166,6 +166,27 @@ public final class BmfSwingPublishDialog extends DialogWrapper {
         addFeature("bpf", "生成 BPF", true);
         addFeature("design", "生成节点和服务设计资源", true);
         addFeature("billRegistration", "注册单据类型", false);
+        // NC6 官方包路径默认值（反编译 BeanXmlLoader / FunNodeFileFactory / ContextParser / PageInfoSetUtil）：
+        // moduleName = 元数据根 ownModule（英文简名，如 ffw，不是 dap_dapsystem 的模块编码）；
+        // entityName = 元数据根 name 首字母大写。moduleName 与 nameSpace(namespace) 在官方是两个不同字段，
+        // 因此这里不套用 basePackage 的 namespace 推断。
+        String moduleName = attr(model.root(), "ownModule").trim();
+        String entityNameRaw = attr(model.root(), "name").trim();
+        if (!moduleName.isEmpty()) {
+            String moduleLower = moduleName.toLowerCase(Locale.ROOT);
+            extraFields.get("servicePackage").setText("nc.itf." + moduleLower);
+            extraFields.get("implementationPackage").setText("nc.impl." + moduleLower);
+            if (!entityNameRaw.isEmpty()) {
+                String entityLower = entityNameRaw.toLowerCase(Locale.ROOT);
+                String entityName = entityNameRaw.substring(0, 1).toUpperCase(Locale.ROOT) + entityNameRaw.substring(1);
+                extraFields.get("clientPackage").setText("nc.ui." + moduleLower + "." + entityLower);
+                if (extraFields.get("interface").getText().isBlank())
+                    extraFields.get("interface").setText("I" + entityName + "Maintain");
+                if (extraFields.get("implementation").getText().isBlank())
+                    extraFields.get("implementation").setText(entityName + "MaintainImpl");
+            }
+        }
+        // 必须在默认值 setText 之后收集，Preferences 有上次录入值时仍优先用上次的值。
         extraFields.forEach((key, field) -> defaultText.put(key, field.getText()));
         textFields.forEach((key, field) -> defaultText.put(key, field.getText()));
         pickerFields.forEach((key, field) -> {
@@ -318,8 +339,6 @@ public final class BmfSwingPublishDialog extends DialogWrapper {
                 .addComponent(register)
                 .addComponent(backup)
                 .addComponent(replace)
-                .addLabeledComponent("数据库数据源", dataSource)
-                .addLabeledComponent("数据库方言", dialects)
                 .getPanel();
         JTabbedPane tabs = new JTabbedPane();
         tabs.addTab("节点和数据库", new JBScrollPane(general));
@@ -342,7 +361,14 @@ public final class BmfSwingPublishDialog extends DialogWrapper {
         actions.addComponent(importPlanning);
         tabs.addTab("功能与资源", new JBScrollPane(actions.getPanel()));
         tabs.setPreferredSize(new Dimension(740, 570));
-        return tabs;
+        // 数据源和方言置顶：参照查询依赖数据源，让用户打开弹框第一眼就能先选数据源。
+        JPanel content = new JPanel(new BorderLayout(0, 8));
+        content.add(FormBuilder.createFormBuilder()
+                .addLabeledComponent("数据库数据源", dataSource)
+                .addLabeledComponent("数据库方言", dialects)
+                .getPanel(), BorderLayout.NORTH);
+        content.add(tabs, BorderLayout.CENTER);
+        return content;
     }
 
     private JComponent optionPage(String... labelsAndKeys) {

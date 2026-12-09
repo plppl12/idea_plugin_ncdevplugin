@@ -3,14 +3,11 @@ package com.air.nc5dev.util.idea;
 import cn.hutool.core.lang.UUID;
 import cn.hutool.core.util.StrUtil;
 import com.air.nc5dev.ui.actionurlsearch.ActionResultListTable;
-import com.air.nc5dev.util.CollUtil;
-import com.air.nc5dev.util.IdeaProjectGenerateUtil;
-import com.air.nc5dev.util.IoUtil;
-import com.air.nc5dev.util.ProjectNCConfigUtil;
-import com.air.nc5dev.util.StringUtil;
-import com.air.nc5dev.util.XmlUtil;
+import com.air.nc5dev.util.*;
+import com.air.nc5dev.util.template.CodeTemplates;
 import com.air.nc5dev.vo.NCDataSourceVO;
 import com.google.common.collect.Lists;
+import com.intellij.ide.highlighter.XmlFileType;
 import com.intellij.notification.Notification;
 import com.intellij.notification.NotificationGroupManager;
 import com.intellij.notification.NotificationType;
@@ -23,13 +20,12 @@ import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.editor.Editor;
 import com.intellij.openapi.editor.LogicalPosition;
 import com.intellij.openapi.editor.ScrollType;
-import com.intellij.openapi.fileEditor.FileEditor;
-import com.intellij.openapi.fileEditor.FileEditorManager;
-import com.intellij.openapi.fileEditor.FileNavigator;
-import com.intellij.openapi.fileEditor.OpenFileDescriptor;
-import com.intellij.openapi.fileEditor.TextEditor;
+import com.intellij.openapi.fileEditor.*;
+import com.intellij.openapi.fileTypes.FileType;
+import com.intellij.openapi.fileTypes.FileTypeManager;
+import com.intellij.openapi.fileTypes.FileTypes;
+import com.intellij.openapi.fileTypes.PlainTextFileType;
 import com.intellij.openapi.module.Module;
-import com.intellij.openapi.module.ModuleManager;
 import com.intellij.openapi.project.DumbService;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.project.ProjectManager;
@@ -48,14 +44,11 @@ import com.intellij.util.Alarm;
 import org.dom4j.Document;
 import org.dom4j.DocumentException;
 import org.dom4j.DocumentHelper;
-import com.air.nc5dev.util.template.CodeTemplates;
 import org.dom4j.Element;
-import org.dom4j.io.XMLWriter;
 import org.jetbrains.annotations.NotNull;
 
-import java.awt.Desktop;
+import java.awt.*;
 import java.io.File;
-import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.Method;
@@ -407,7 +400,8 @@ public class ProjectUtil {
             String user = StringUtil.get(d.getUser(), "");
             component.add(renderDataSource("shared-entry.xml", Map.of(
                     "id", id, "name", CodeTemplates.xml(name),
-                    "driverRef", CodeTemplates.xml(StringUtil.get(d.getDatabaseType(), "").toLowerCase(java.util.Locale.ROOT)),
+                    "driverRef",
+                    CodeTemplates.xml(StringUtil.get(d.getDatabaseType(), "").toLowerCase(java.util.Locale.ROOT)),
                     "remarks", CodeTemplates.xml(user + '@' + StringUtil.get(d.getPassword(), "")),
                     "driverClass", CodeTemplates.xml(StringUtil.get(d.getDriverClassName(), "")),
                     "url", CodeTemplates.xml(StringUtil.get(d.getDatabaseUrl(), "")))).detach());
@@ -431,24 +425,92 @@ public class ProjectUtil {
     }
 
     /**
-     * 读已有 XML；文件不存在或解析失败时按 IDEA 真实结构建空骨架
+     * 读已有 XML；只有文件确实不存在时才按 IDEA 真实结构建空骨架。<br>
+     * 已有文件解析失败时绝不重建覆盖 —— 那会把用户已有的数据源连接物理删除。
      */
     private static Document loadOrCreate(File file, String componentName, boolean shared) throws IOException {
         if (file.isFile()) {
+            // 1. 正常解析
             try {
                 Document document = XmlUtil.xmlFile2DocumentSax(file);
                 if (document != null && document.getRootElement() != null) {
                     return document;
                 }
-            } catch (Throwable e) {
-                LogUtil.info("解析 " + file.getName() + " 失败，将重建：" + e.getMessage());
+            } catch (Throwable ignore) {
+                // 走到下面的容错恢复
             }
+
+            // 2. 容错恢复：历史版本往文件里写过两份 <?xml ...?> 声明，JDOM 会直接拒绝加载
+            //    （Illegal processing instruction target: 'xml'），IDEA 里已有连接会全部"消失"。
+            //    只保留第一个声明再解析一次，原有连接就能原样读回来，数据一个不丢。
+            byte[] raw;
+            try {
+                raw = java.nio.file.Files.readAllBytes(file.toPath());
+            } catch (IOException e) {
+                throw new IOException("读取数据源配置失败：" + file.getPath(), e);
+            }
+            String original = new String(raw, java.nio.charset.StandardCharsets.UTF_8);
+            String recovered = keepFirstXmlDeclaration(original);
+            if (!recovered.equals(original)) {
+                try {
+                    Document document = DocumentHelper.parseText(recovered);
+                    if (document != null && document.getRootElement() != null) {
+                        LogUtil.info("已自动修复 " + file.getName()
+                                + " 里重复的 XML 声明，原有数据源连接全部保留。");
+                        return document;
+                    }
+                } catch (Throwable ignore) {
+                    // 走到下面的中止分支
+                }
+            }
+
+            // 3. 仍然解析不了：先备份再中止，绝不用空骨架覆盖用户文件
+            String backup = backupFile(file);
+            throw new IOException("无法解析 " + file.getPath() + "，已备份到 " + backup
+                    + "，未做任何修改；请检查该文件后再试。");
         }
 
+        // 4. 文件确实不存在才建空骨架
         String template = shared ? "dataSources.xml" : "dataSources.local.xml";
         return renderDataSource(template, Map.of(
                 "componentName", CodeTemplates.xml(componentName), "createdIn", CodeTemplates.xml(createdIn())))
                 .getDocument();
+    }
+
+    /**
+     * 只保留第一份 XML 声明行，其余重复声明整行删掉，其它内容原样保留。<br>
+     * 处理 BOM、CRLF、声明前有空白的情况。
+     */
+    private static String keepFirstXmlDeclaration(String text) {
+        String[] lines = text.split("(?<=\\n)", -1);
+        StringBuilder sb = new StringBuilder(text.length());
+        boolean firstKept = false;
+        for (String line : lines) {
+            if (line.replace("\uFEFF", "").trim().startsWith("<?xml")) {
+                if (firstKept) {
+                    continue;
+                }
+                firstKept = true;
+            }
+            sb.append(line);
+        }
+        return sb.toString();
+    }
+
+    /**
+     * 把无法解析的原文件复制一份留底，返回备份路径；备份失败也要明确写出来。
+     */
+    private static String backupFile(File file) {
+        String stamp = new java.text.SimpleDateFormat("yyyyMMdd-HHmmss").format(new java.util.Date());
+        File bak = new File(file.getParentFile(), file.getName() + ".bak-" + stamp);
+        try {
+            java.nio.file.Files.copy(file.toPath(), bak.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            return bak.getPath();
+        } catch (IOException e) {
+            LogUtil.error("备份数据源配置失败：" + file.getPath(), e);
+            return "(备份失败，原文件未改动)";
+        }
     }
 
     private static Element renderDataSource(String template, Map<String, Object> model) throws IOException {
@@ -538,7 +600,22 @@ public class ProjectUtil {
      * 通过 VFS 写盘，让 IDEA 立即感知 .idea 下的配置文件变化
      */
     private static void writeXml(Project project, File file, Document document) throws IOException {
-        String xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" + document.asXML() + "\n";
+        // dom4j 的 Document.asXML() 本身自带 <?xml version="1.0" encoding="UTF-8"?>，
+        // 外面再手动拼一份就会出现两个声明，第二个落在第 2 行，JDOM 直接拒绝加载整个文件：
+        // "Illegal processing instruction target: 'xml'"，IDEA 里所有已有连接会"消失"。
+        // 所以先剥掉自带声明，再统一补唯一一个，且保证它在第 1 行第 1 列。
+        String body = document.asXML().replaceFirst("(?s)^\\s*<\\?xml[^>]*\\?>\\s*", "");
+        String xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" + body;
+        if (!xml.endsWith("\n")) {
+            xml += "\n";
+        }
+
+        // 写盘前自检：宁可这次操作失败，也绝不能再写坏用户已有的连接配置
+        int firstDeclaration = xml.indexOf("<?xml");
+        if (firstDeclaration != 0 || xml.indexOf("<?xml", firstDeclaration + "<?xml".length()) >= 0) {
+            throw new IOException("生成的数据源 XML 不合法（XML 声明缺失或重复），已中止写入：" + file.getPath());
+        }
+
         byte[] bytes = xml.getBytes(java.nio.charset.StandardCharsets.UTF_8);
 
         com.intellij.openapi.vfs.LocalFileSystem fileSystem =
@@ -724,16 +801,36 @@ public class ProjectUtil {
                 return;
             }
         } catch (Throwable exception) {
+            exception.printStackTrace();
         }
 
         final FileEditorManager fileEditorManager = FileEditorManager.getInstance(project);
         ApplicationManager.getApplication().invokeLater(() -> {
-            final FileEditor[] editor = fileEditorManager.openFile(vf, true);
+            FileEditor[] editor = fileEditorManager.openFile(vf, true);
+
+            // 匹配不到默认编辑器时（典型：.upm 未映射 FileType，被判为 UnknownFileType/二进制），
+            // 运行时按扩展名补一次文本类型映射，再重新打开。幂等守卫避免覆盖用户已有映射。
+            if (editor.length < 1) {
+                forceTextFileTypeIfNeeded(vf);
+                editor = fileEditorManager.openFile(vf, true);
+            }
 
             if (editor.length < 1) {
+                Editor textEditor = fileEditorManager.openTextEditor(
+                        new OpenFileDescriptor(project, vf, Math.max(row, 0), Math.max(column, 0)), true);
+                if (textEditor == null) {
+                    LogUtil.error("无法以文本方式打开文件：" + vf.getPath());
+                    IoUtil.tryOpenFileExpolor(new File(vf.getPath()));
+                    return;
+                }
                 return;
             }
 
+            // 通用定位：OpenFileDescriptor.navigate 对 TextEditor / 非 TextEditor 都处理，
+            // row/column 与调用方一致，都是 0-based，不要 +1。
+            new OpenFileDescriptor(project, vf, Math.max(row, 0), Math.max(column, 0)).navigate(true);
+
+            // TextEditor 上再做居中/选行增强
             for (FileEditor e : editor) {
                 if (e instanceof TextEditor) {
                     final Editor textEditor = ((TextEditor) e).getEditor();
@@ -746,6 +843,28 @@ public class ProjectUtil {
                 }
             }
         }, ModalityState.NON_MODAL);
+    }
+
+    /**
+     * 当文件没有可用编辑器时，按扩展名强制映射为可文本编辑的 FileType。 <br>
+     * 只在当前类型未知或二进制时才改（不覆盖用户已设置的文本/XML 映射）；upm 本质是 XML，
+     * 其它未知扩展名退化为 PlainText，保证 openFile 能找到编辑器。
+     */
+    private static void forceTextFileTypeIfNeeded(@NotNull VirtualFile vf) {
+        final String extension = vf.getExtension();
+        if (extension == null || extension.isEmpty()) {
+            return;
+        }
+        final FileTypeManager ftm = FileTypeManager.getInstance();
+        final FileType current = ftm.getFileTypeByFileName(vf.getName());
+        if (current != FileTypes.UNKNOWN && !current.isBinary()) {
+            return;
+        }
+        final FileType target = "upm".equalsIgnoreCase(extension)
+                ? XmlFileType.INSTANCE
+                : PlainTextFileType.INSTANCE;
+        ApplicationManager.getApplication().runWriteAction(() ->
+                ftm.associateExtension(target, extension));
     }
 
     /**

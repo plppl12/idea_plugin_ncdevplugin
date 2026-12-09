@@ -5,15 +5,10 @@ import cn.hutool.core.util.StrUtil;
 import cn.hutool.poi.excel.ExcelWriter;
 import com.air.nc5dev.acion.base.AbstractIdeaAction;
 import com.air.nc5dev.editor.hints.NcTargetChooser;
-import com.air.nc5dev.util.CollUtil;
-import com.air.nc5dev.util.IdeaProjectGenerateUtil;
-import com.air.nc5dev.util.IoUtil;
-import com.air.nc5dev.util.NcProductFileIndex;
-import com.air.nc5dev.util.ProjectNCConfigUtil;
+import com.air.nc5dev.util.*;
 import com.air.nc5dev.util.idea.LogUtil;
 import com.intellij.openapi.actionSystem.AnActionEvent;
 import com.intellij.openapi.application.ApplicationManager;
-import com.intellij.openapi.application.ReadAction;
 import com.intellij.openapi.module.Module;
 import com.intellij.openapi.progress.ProgressIndicator;
 import com.intellij.openapi.progress.ProgressManager;
@@ -350,10 +345,10 @@ public class ExportChangeCodeFilesAction extends AbstractIdeaAction {
             String homePath = home == null ? "未配置" : home.getPath();
             if (CollUtil.isNotEmpty(orgins)) {
                 VirtualFile first = orgins.iterator().next();
-                LogUtil.debug("标品识别命中: " + path + " -> NCHOME副本数=" + orgins.size()
+                LogUtil.output("标品识别命中: " + path + " -> NCHOME副本数=" + orgins.size()
                         + ", 首个=" + (first == null ? "" : first.getPath()) + ", NCHOME=" + homePath);
             } else {
-                LogUtil.debug("标品识别未命中: " + path + ", NCHOME=" + homePath);
+                LogUtil.output("标品识别未命中: " + path + ", NCHOME=" + homePath);
             }
         } catch (Throwable ignore) {
         }

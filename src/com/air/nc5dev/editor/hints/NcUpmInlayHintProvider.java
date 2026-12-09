@@ -16,7 +16,6 @@ import com.intellij.codeInsight.hints.presentation.MouseButton;
 import com.intellij.codeInsight.hints.presentation.PresentationFactory;
 import com.intellij.openapi.editor.Editor;
 import com.intellij.openapi.project.Project;
-import com.intellij.openapi.vfs.LocalFileSystem;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.openapi.vfs.VirtualFileManager;
 import com.intellij.psi.PsiAnonymousClass;
@@ -94,7 +93,8 @@ public class NcUpmInlayHintProvider implements InlayHintsProvider<NoSettings> {
                     return null;
                 });
 
-                sink.addBlockElement(identifier.getTextOffset(), false, true, 0, clickable);
+                // relatesToPrecedingText=true：让 block 绑定到类名前的文本，稳定显示在类声明上方
+                sink.addBlockElement(identifier.getTextOffset(), true, true, 0, clickable);
                 return true;
             }
         };
@@ -159,8 +159,11 @@ public class NcUpmInlayHintProvider implements InlayHintsProvider<NoSettings> {
     }
 
     /**
-     * 把缓存里的配置转成可跳转目标。优先解析 VirtualFile；NCHOME 在项目外、文件没进 VFS 时，
-     * 也保留原始路径交给 {@link NcTargetChooser} 兜底打开，避免"点击没反应"。
+     * 把缓存里的配置转成可跳转目标。这里只做 VFS 的<b>纯读</b>查找（EDT 安全）：NCHOME 在项目外、
+     * 文件没进 VFS 时不解析、直接保留原始路径，交给 {@link NcTargetChooser#open} 在后台线程刷新 VFS
+     * 后再解析打开。<br>
+     * 注意：不要在这里（EDT / onClick 回调）调用 refreshAndFindFileByIoFile —— 2020.3+ 在非 write-safe
+     * 上下文会抛 "Write-unsafe context!"，异常被吞掉后 file 仍为 null 且没有任何提示。
      */
     @NotNull
     private static List<NcTargetChooser.Target> toTargets(@NotNull Set<UpmFileVO> vos) {
@@ -170,23 +173,17 @@ public class NcUpmInlayHintProvider implements InlayHintsProvider<NoSettings> {
             if (path == null || path.isEmpty()) {
                 continue;
             }
-            File ioFile = new File(path);
             VirtualFile file = null;
             try {
-                file = VirtualFileManager.getInstance().findFileByNioPath(ioFile.toPath());
+                // 纯读，EDT 安全；解析不到就把 file 留空、保留 path，交给 NcTargetChooser 后台兜底
+                file = VirtualFileManager.getInstance().findFileByNioPath(new File(path).toPath());
             } catch (Throwable ignore) {
+                // 不是本地文件路径 → file 留空
             }
-            if (file == null) {
-                try {
-                    // NCHOME 在项目外，文件第一次没进 VFS 时刷新一次再找
-                    file = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(ioFile);
-                } catch (Throwable ignore) {
-                }
-            }
-            // 解析不到 VirtualFile 也保留目标：title 用路径，NcTargetChooser.open 会走字符串兜底打开。
-            // 这样即使文件没进 VFS，点击仍能打开（至少用系统默认程序），不会再"点了没反应"。
+            // 解析不到 VirtualFile 也保留目标：title 用路径，NcTargetChooser.open 会在后台刷新 VFS
+            // 后重新解析并精确跳转，实在找不到给出可见错误提示，不会再"点了没反应"。
             String title = file == null ? path : file.getPresentableUrl();
-            // row / column 都是 0-based，ProjectUtil.openFile 内部直接 new LogicalPosition，不要 +1
+            // row / column 都是 0-based，OpenFileDescriptor 内部也是 0-based，不要 +1
             targets.add(new NcTargetChooser.Target(file, path, vo.getRow(), vo.getColumn()
                     , title, detail(vo)));
         }

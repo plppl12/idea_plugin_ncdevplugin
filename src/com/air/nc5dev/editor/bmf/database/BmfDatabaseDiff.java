@@ -7,32 +7,37 @@ import org.dom4j.Element;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.function.Function;
 
 import static com.air.nc5dev.editor.bmf.canvas.BmfCanvasDocument.attr;
+import static com.air.nc5dev.editor.bmf.canvas.BmfCanvasDocument.attrIgnoreCase;
 import static com.air.nc5dev.editor.bmf.canvas.BmfCanvasDocument.isEntity;
 import static com.air.nc5dev.editor.bmf.canvas.BmfCanvasDocument.isEnum;
 import static com.air.nc5dev.editor.bmf.canvas.BmfCanvasDocument.label;
 
 /**
- * 数据库快照与本地草稿的字段级差异。 <br>
- * Field-level differences between the database snapshot and the local draft. <br>
+ * 数据库快照与本地草稿的结构差异：实体、字段、引用、实现、枚举。 <br>
+ * Structural differences between the database snapshot and the local draft. <br>
  * <br>
- * 只比对结构（类型、长度、必填、缺省值、显示名），不做整文件覆盖；删除类差异只提示，不自动执行。
+ * 只比对结构（类型、长度、必填、缺省值、显示名、引用目标、实现关系等），不做整文件覆盖；删除类差异只提示，不自动执行。
  */
 public final class BmfDatabaseDiff {
     private BmfDatabaseDiff() {
     }
 
-    /** 一项差异。copyKeys 非空表示可以把数据库值写回本地。 */
+    /** 一项差异。copyKeys 非空表示可以把数据库值写回本地；objectCode 供界面「对象编码」列显示。 */
     public static final class Change {
         final String kind;
         final Element node;
         final Element field;
         final Element remoteField;
         final String object;
+        final String objectCode;
         final String member;
         final String localValue;
         final String remoteValue;
@@ -40,7 +45,7 @@ public final class BmfDatabaseDiff {
         boolean selected = true;
 
         Change(String kind, Element node, Element field, Element remoteField, String object, String member,
-               String localValue, String remoteValue, String[] copyKeys) {
+               String localValue, String remoteValue, String[] copyKeys, String objectCode) {
             this.kind = kind;
             this.node = node;
             this.field = field;
@@ -50,6 +55,7 @@ public final class BmfDatabaseDiff {
             this.localValue = localValue;
             this.remoteValue = remoteValue;
             this.copyKeys = copyKeys;
+            this.objectCode = objectCode;
         }
 
         boolean applicable() {
@@ -71,6 +77,13 @@ public final class BmfDatabaseDiff {
     private static final String[] ENUM_KEYS = {"enumDisplay", "description"};
 
     public static List<Change> compare(BmfCanvasDocument local, BmfCanvasDocument remote) {
+        return compare(local, remote, id -> id);
+    }
+
+    /** refResolver 只用于引用节点「对象编码」列的显示文本，不影响 copyKeys 与写回逻辑。 */
+    public static List<Change> compare(BmfCanvasDocument local, BmfCanvasDocument remote,
+                                       Function<String, String> refResolver) {
+        Function<String, String> resolver = refResolver == null ? id -> id : refResolver;
         List<Change> changes = new ArrayList<>();
         if (remote == null) return changes;
         Map<String, Element> remoteById = new LinkedHashMap<>();
@@ -81,6 +94,8 @@ public final class BmfDatabaseDiff {
             if (name != null) remoteByName.put(name, node);
         }
         for (Element node : local.nodes()) {
+            String kind = kindName(node);
+            if (kind == null) continue;
             Element match = remoteById.get(attr(node, "id"));
             if (match != null && !match.getName().equalsIgnoreCase(node.getName())) match = null;
             if (match == null) {
@@ -89,18 +104,22 @@ public final class BmfDatabaseDiff {
                 if (byName != null && byName.getName().equalsIgnoreCase(node.getName())) match = byName;
             }
             if (match == null) {
-                changes.add(new Change("本地多出" + kindName(node), node, null, null, label(node), "",
-                        "本地存在", "数据库无", null));
+                changes.add(new Change("本地多出" + kind, node, null, null, label(node), "",
+                        "本地存在", "数据库无", null, objectCode(node, resolver)));
                 continue;
             }
             remoteById.remove(attr(match, "id"));
             if (isEntity(node) && isEntity(match)) compareEntity(node, match, changes);
             else if (isEnum(node) && isEnum(match)) compareEnum(node, match, changes);
+            else if (isReferenceNode(node) && isReferenceNode(match))
+                compareReference(node, match, changes, resolver);
+            else if (isImplementationNode(node) && isImplementationNode(match)) compareImplementation(node, match, changes);
         }
         for (Element node : remoteById.values()) {
-            if (!isEntity(node) && !isEnum(node)) continue;
-            changes.add(new Change("新增" + kindName(node), null, null, node, label(node), "",
-                    "数据库有", "本地无", null));
+            String kind = kindName(node);
+            if (kind == null) continue;
+            changes.add(new Change("新增" + kind, null, null, node, label(node), "",
+                    "数据库有", "本地无", null, objectCode(node, resolver)));
         }
         return changes;
     }
@@ -122,44 +141,46 @@ public final class BmfDatabaseDiff {
             }
             if (match == null) {
                 changes.add(new Change("本地多出字段", local, field, null, object, label(field),
-                        "本地存在", "数据库无", null));
+                        "本地存在", "数据库无", null, code(field)));
                 continue;
             }
             remoteById.remove(attr(match, "id"));
             compareField(local, field, match, object, changes);
         }
         for (Element field : remoteById.values()) {
-            changes.add(new Change("新增字段", local, null, field, object, label(field), "数据库有", "本地无", null));
+            changes.add(new Change("新增字段", local, null, field, object, label(field), "数据库有", "本地无", null,
+                    code(field)));
         }
     }
 
     private static void compareField(Element entity, Element local, Element remote, String object,
                                      List<Change> changes) {
         String member = label(local);
+        String fieldCode = code(local);
         String type = text(local, "dataType");
         if (!type.equals(text(remote, "dataType"))) {
             changes.add(new Change("字段类型", entity, local, remote, object, member, typeName(local),
-                    typeName(remote), TYPE_KEYS));
+                    typeName(remote), TYPE_KEYS, fieldCode));
         }
         String storage = storage(local);
         if (!storage.equals(storage(remote))) {
             changes.add(new Change("长度/精度", entity, local, remote, object, member, storage, storage(remote),
-                    STORAGE_KEYS));
+                    STORAGE_KEYS, fieldCode));
         }
         String required = required(local) ? "必填" : "可空";
         if (!required.equals(required(remote) ? "必填" : "可空")) {
             changes.add(new Change("必填", entity, local, remote, object, member, required,
-                    required(remote) ? "必填" : "可空", REQUIRED_KEYS));
+                    required(remote) ? "必填" : "可空", REQUIRED_KEYS, fieldCode));
         }
         String defaultValue = blank(text(local, "defaultValue"));
         if (!defaultValue.equals(blank(text(remote, "defaultValue")))) {
             changes.add(new Change("缺省值", entity, local, remote, object, member, defaultValue,
-                    blank(text(remote, "defaultValue")), DEFAULT_KEYS));
+                    blank(text(remote, "defaultValue")), DEFAULT_KEYS, fieldCode));
         }
         String display = blank(attr(local, "displayName"));
         if (!display.equals(blank(attr(remote, "displayName")))) {
             changes.add(new Change("显示名", entity, local, remote, object, member, display,
-                    blank(attr(remote, "displayName")), LABEL_KEYS));
+                    blank(attr(remote, "displayName")), LABEL_KEYS, fieldCode));
         }
     }
 
@@ -171,19 +192,119 @@ public final class BmfDatabaseDiff {
             Element match = remoteByValue.remove(text(item, "enumValue"));
             if (match == null) {
                 changes.add(new Change("本地多出枚举值", local, item, null, object, text(item, "enumValue"),
-                        "本地存在", "数据库无", null));
+                        "本地存在", "数据库无", null, text(item, "enumValue")));
                 continue;
             }
             String display = blank(attr(item, "enumDisplay"));
             if (!display.equals(blank(attr(match, "enumDisplay")))) {
                 changes.add(new Change("枚举显示名", local, item, match, object, text(item, "enumValue"), display,
-                        blank(attr(match, "enumDisplay")), ENUM_KEYS));
+                        blank(attr(match, "enumDisplay")), ENUM_KEYS, text(item, "enumValue")));
             }
         }
         for (Element item : remoteByValue.values()) {
             changes.add(new Change("新增枚举值", local, null, item, object, text(item, "enumValue"),
-                    "数据库有", "本地无", null));
+                    "数据库有", "本地无", null, text(item, "enumValue")));
         }
+    }
+
+    /** 引用节点：调用方已按 cell id 匹配，这里再以 refId（其次 name）核对引用目标及可写回属性。 */
+    private static void compareReference(Element local, Element remote, List<Change> changes,
+                                         Function<String, String> resolver) {
+        String object = label(local);
+        String refCode = referenceCode(local, resolver);
+        String[] keys = {"refId", "name", "displayName", "fullClassName", "moduleName", "mdFilePath"};
+        for (String key : keys) {
+            String localValue = attrIgnoreCase(local, key).trim();
+            String remoteValue = attrIgnoreCase(remote, key).trim();
+            boolean same = "refId".equals(key)
+                    ? localValue.equalsIgnoreCase(remoteValue) : localValue.equals(remoteValue);
+            if (same) continue;
+            String kind;
+            String[] copyKeys = null;
+            if ("refId".equals(key)) kind = "引用目标";
+            else if ("name".equals(key)) kind = "引用编码";
+            else if ("displayName".equals(key)) {
+                kind = "引用显示名";
+                copyKeys = new String[]{"displayName"};
+            } else if ("fullClassName".equals(key)) {
+                kind = "引用类名";
+                copyKeys = new String[]{"fullClassName"};
+            } else kind = "引用位置";
+            changes.add(new Change(kind, local, local, remote, object, key, blank(localValue), blank(remoteValue),
+                    copyKeys, refCode));
+        }
+    }
+
+    /** 实现配置：比对实体 busiitfs/itfid、busimaps/busimap 与 connectlist/busiitfconnection。 */
+    private static void compareImplementation(Element local, Element remote, List<Change> changes) {
+        String object = label(local);
+        String entityCode = code(local);
+        compareKeys(implementationIds(local), implementationIds(remote), "本地多出实现", "新增实现",
+                local, object, entityCode, changes);
+        compareKeys(implementationLinks(local), implementationLinks(remote), "本地多出实现关系", "新增实现关系",
+                local, object, entityCode, changes);
+        compareKeys(implementationMappings(local), implementationMappings(remote), "本地多出实现映射", "新增实现映射",
+                local, object, entityCode, changes);
+    }
+
+    private static void compareKeys(Set<String> localKeys, Set<String> remoteKeys, String localKind, String remoteKind,
+                                    Element node, String object, String objectCode, List<Change> changes) {
+        Set<String> remaining = new LinkedHashSet<>(remoteKeys);
+        for (String key : localKeys) {
+            if (!remaining.remove(key)) {
+                changes.add(new Change(localKind, node, null, null, object, key,
+                        "本地存在", "数据库无", null, objectCode));
+            }
+        }
+        for (String key : remaining) {
+            changes.add(new Change(remoteKind, node, null, null, object, key,
+                    "数据库有", "本地无", null, objectCode));
+        }
+    }
+
+    private static Set<String> implementationIds(Element entity) {
+        Set<String> ids = new LinkedHashSet<>();
+        Element section = entity.element("busiitfs");
+        if (section == null) return ids;
+        for (Element entry : section.elements("itfid")) {
+            String id = entry.getTextTrim();
+            if (!id.isEmpty()) ids.add(id);
+        }
+        return ids;
+    }
+
+    private static Set<String> implementationMappings(Element entity) {
+        Set<String> keys = new LinkedHashSet<>();
+        Element section = entity.element("busimaps");
+        if (section == null) return keys;
+        for (Element map : section.elements("busimap")) {
+            String interfaceId = attrIgnoreCase(map, "busiitfid");
+            String propertyId = attrIgnoreCase(map, "busiitfattrid");
+            String fieldId = attrIgnoreCase(map, "attrid");
+            String path = attrIgnoreCase(map, "attrpath");
+            if (interfaceId.isEmpty() && propertyId.isEmpty() && fieldId.isEmpty() && path.isEmpty()) continue;
+            keys.add(interfaceId + "|" + propertyId + "|" + fieldId + "|" + path);
+        }
+        return keys;
+    }
+
+    private static Set<String> implementationLinks(Element entity) {
+        Set<String> links = new LinkedHashSet<>();
+        String id = attr(entity, "id");
+        if (id.isEmpty()) return links;
+        var document = entity.getDocument();
+        Element root = document == null ? null : document.getRootElement();
+        Element connectlist = root == null ? null : root.element("connectlist");
+        if (connectlist == null) return links;
+        for (Element link : connectlist.elements("busiitfconnection")) {
+            String source = attr(link, "source");
+            String realSource = attr(link, "realsource");
+            if (!id.equals(source) && !id.equals(realSource)) continue;
+            String target = attr(link, "realtarget");
+            if (target.isEmpty()) target = attr(link, "target");
+            if (!target.isEmpty()) links.add(target);
+        }
+        return links;
     }
 
     /** 把选中的差异写回本地草稿，返回实际覆盖的项数。 */
@@ -231,8 +352,48 @@ public final class BmfDatabaseDiff {
         return name.isEmpty() ? null : name.toLowerCase(Locale.ROOT);
     }
 
+    /** 按节点标签分类；注释等不参与差异对比的节点返回 null。 */
     private static String kindName(Element node) {
-        return isEnum(node) ? "枚举" : "实体";
+        String tag = node.getName().toLowerCase(Locale.ROOT);
+        if ("entity".equals(tag)) return "实体";
+        if ("enumerate".equals(tag)) return "枚举";
+        if ("reference".equals(tag)) return "引用";
+        if (isImplementationNode(node)) return "实现";
+        return null;
+    }
+
+    private static boolean isReferenceNode(Element node) {
+        return "reference".equalsIgnoreCase(node.getName());
+    }
+
+    private static boolean isImplementationNode(Element node) {
+        String tag = node.getName().toLowerCase(Locale.ROOT);
+        return "busiiterface".equals(tag) || "busiinterface".equals(tag);
+    }
+
+    /** 大小写不敏感取 name 属性，作为对象编码。 */
+    private static String code(Element element) {
+        return attrIgnoreCase(element, "name").trim();
+    }
+
+    /** 优先用 refResolver 得到可读名称，其次取 displayName 去掉「引用：」前缀，再退 refId / fullClassName。 */
+    private static String referenceCode(Element node, Function<String, String> resolver) {
+        String refId = attrIgnoreCase(node, "refId").trim();
+        if (!refId.isEmpty() && resolver != null) {
+            String resolved = resolver.apply(refId);
+            if (resolved != null && !resolved.trim().isEmpty()) return resolved.trim();
+        }
+        String display = attrIgnoreCase(node, "displayName").trim();
+        String prefix = "引用：";
+        if (display.startsWith(prefix)) {
+            String name = display.substring(prefix.length()).trim();
+            if (!name.isEmpty()) return name;
+        }
+        return refId.isEmpty() ? attrIgnoreCase(node, "fullClassName").trim() : refId;
+    }
+
+    private static String objectCode(Element node, Function<String, String> resolver) {
+        return isReferenceNode(node) ? referenceCode(node, resolver) : code(node);
     }
 
     private static String typeName(Element field) {

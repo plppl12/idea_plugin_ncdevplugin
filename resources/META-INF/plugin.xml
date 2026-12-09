@@ -739,6 +739,9 @@
         <!-- 类名后面的 Action/URL 提示：显示注册的 URL 和功能名，点击跳到注册 xml -->
         <codeInsight.inlayProvider language="JAVA"
                                    implementationClass="com.air.nc5dev.editor.hints.NcActionInlayHintProvider"/>
+        <!-- action 配置 xml 的 <name> 行右边显示「鉴权文件名-appcode」，点击跳到鉴权 xml 对应行 -->
+        <codeInsight.inlayProvider language="XML"
+                                   implementationClass="com.air.nc5dev.editor.hints.NcActionAuthInlayProvider"/>
         <!-- 行号槽上的「UPM」图标（inlay 提示被关掉时也能用） -->
         <codeInsight.lineMarkerProvider language="JAVA"
                                         implementationClass="com.air.nc5dev.editor.linemarker.NcUpmLineMarkerProvider"/>

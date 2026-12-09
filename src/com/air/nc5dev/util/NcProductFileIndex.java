@@ -382,7 +382,7 @@ public final class NcProductFileIndex {
                 }
             }
             HOME_INDEXES.put(key, idx);
-            LogUtil.info("标品索引就绪: home=" + home.getPath()
+            LogUtil.output("标品索引就绪: home=" + home.getPath()
                     + ", 模块数=" + idx.moduleCount + ", 文件数=" + idx.fileCount
                     + ", 耗时=" + (System.currentTimeMillis() - t) + "ms");
             return idx;

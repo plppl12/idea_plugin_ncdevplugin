@@ -59,6 +59,10 @@ public class NCCActionInfoVO implements Serializable, Cloneable {
 
     public String simplename;
     public String name;
+    /**
+     * 原始点分 action 名（name 改写成 URL 前留存），给鉴权 xml 侧反查 action 配置用
+     */
+    public String actionName;
     public String label;
     public String clazz;
     public String appcode;

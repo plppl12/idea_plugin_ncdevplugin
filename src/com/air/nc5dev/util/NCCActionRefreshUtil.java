@@ -75,10 +75,11 @@ public class NCCActionRefreshUtil {
             return;
         }
 
-        //重新扫描前先清掉本项目「按类名」的索引，避免上一次的旧数据（比如 xml 已删）残留；其他项目的数据不动
+        //重新扫描前先清掉本项目「按类名 / 按原始 action 名」的索引，避免上一次的旧数据（比如 xml 已删）残留；其他项目的数据不动
         String projectKey = RequestMappingItemProvider.getKey(project);
         if (projectKey != null) {
             RequestMappingItemProvider.ALL_ACTIONS_BY_CLASS.remove(projectKey);
+            RequestMappingItemProvider.ALL_ACTIONS_BY_ACTION_NAME.remove(projectKey);
         }
 
         for (Module module : modules) {
@@ -292,8 +293,11 @@ public class NCCActionRefreshUtil {
 
         Map<String, String> action2AppcodeMap = new HashMap<>(100);
         Map<String, String> action2AuthXmlPathMap = new HashMap<>(100);
+        //鉴权 xml 的行内容留着，后面用来算 action 在鉴权 xml 里的行/列（0-based）
+        Map<String, List<String>> action2AuthLinesMap = new HashMap<>(100);
         for (File authorizeXml : authorizeXmls) {
             try {
+                List<String> authLines = FileUtil.readUtf8Lines(authorizeXml);
                 Document document = XmlUtil.xmlFile2Document2(authorizeXml);
                 Element rootElement = XmlUtil.getRootElement(document);
                 NodeList authorizeNode = rootElement.getElementsByTagName("authorize");
@@ -318,6 +322,7 @@ public class NCCActionRefreshUtil {
 
                     action2AppcodeMap.put(textContent, appcode);
                     action2AuthXmlPathMap.put(textContent, authorizeXml.getPath());
+                    action2AuthLinesMap.put(textContent, authLines);
                 }
             } catch (Exception e) {
                 e.printStackTrace();
@@ -343,11 +348,15 @@ public class NCCActionRefreshUtil {
                     }
                     vo.setAppcode(action2AppcodeMap.get(vo.getName()));
                     vo.setAuthPath(action2AuthXmlPathMap.get(vo.getName()));
+                    //这里的 vo.getName() 还是原始 action 全名，和鉴权 xml 里的 <action> 文本一致
+                    matchAuthRowColumn(action2AuthLinesMap.get(vo.getName()), vo.getName(), vo);
                     vo.setXmlPath(actionXml.getPath());
                     vo.setProject(project != null ? project.getBasePath() : null);
                     vo.setType(NCCActionInfoVO.TYPE_ACTION);
                     vo.setFrom(from);
                     vo.setClazz(StrUtil.trim(vo.getClazz()));
+                    //name 即将改写成 URL，先留一份原始点分 action 名给鉴权 xml 侧反查
+                    vo.setActionName(vo.getName());
                     vo.setName(ProjectNCConfigUtil.getNCClientIP() + ":" + StringUtil.get(ProjectNCConfigUtil.getNCClientPort(), "80") +
                             "/nccloud/" + vo.getName().replace('.', '/') + ".do");
 
@@ -375,6 +384,8 @@ public class NCCActionRefreshUtil {
 
             //同时按类名注册一份，给编辑器里的内联提示用
             indexByClass(key, vo);
+            //按原始点分 action 名注册一份，给鉴权 xml 里的内联提示反查用
+            indexByActionName(key, vo);
         }
     }
 
@@ -415,6 +426,36 @@ public class NCCActionRefreshUtil {
                         , k -> Collections.synchronizedList(new ArrayList<>()));
 
         //同一个 类+url+xml+type 不重复加，防止多次 build 累积
+        synchronized (list) {
+            for (NCCActionInfoVO it : list) {
+                if (it.getType() == vo.getType()
+                        && StringUtil.get(it.getName()).equals(StringUtil.get(vo.getName()))
+                        && StringUtil.get(it.getXmlPath()).equals(StringUtil.get(vo.getXmlPath()))) {
+                    return;
+                }
+            }
+            list.add(vo);
+        }
+    }
+
+    /**
+     * 把一条 action 注册进「按原始点分 action 名」索引。 <br>
+     * key 和 {@link RequestMappingItemProvider#ALL_ACTIONS} 一样统一用 getKey(project)，两处必须一致否则查不到。
+     *
+     * @param key 项目 key，见 {@link RequestMappingItemProvider#getKey(Project)}
+     * @param vo  action 信息
+     */
+    private static void indexByActionName(String key, NCCActionInfoVO vo) {
+        if (StringUtil.isBlank(key) || vo == null || StringUtil.isBlank(vo.getActionName())) {
+            return;
+        }
+
+        List<NCCActionInfoVO> list = RequestMappingItemProvider.ALL_ACTIONS_BY_ACTION_NAME
+                .computeIfAbsent(key, k -> new ConcurrentHashMap<>())
+                .computeIfAbsent(vo.getActionName().trim().toLowerCase(Locale.ROOT)
+                        , k -> Collections.synchronizedList(new ArrayList<>()));
+
+        //同一个 action 名+url+xml+type 不重复加，防止多次 build 累积
         synchronized (list) {
             for (NCCActionInfoVO it : list) {
                 if (it.getType() == vo.getType()
@@ -937,9 +978,14 @@ public class NCCActionRefreshUtil {
 
             Map<String, String> action2AppcodeMap = new HashMap<>(100);
             Map<String, String> action2AuthXmlPathMap = new HashMap<>(100);
+            //鉴权 xml 的行内容留着，后面用来算 action 在鉴权 xml 里的行/列（0-based）
+            Map<String, List<String>> action2AuthLinesMap = new HashMap<>(100);
             for (InputStream authorizeXml : input2JarEntityMap.keySet()) {
                 try {
-                    Document document = XmlUtil.xmlFile2Document2(authorizeXml);
+                    //InputStream 被 DOM 消费过，先读成 byte[]，再分别喂给 DOM 和行读取
+                    byte[] authBytes = IoUtil.readBytes(authorizeXml);
+                    List<String> authLines = IoUtil.readUtf8Lines(new ByteArrayInputStream(authBytes), new ArrayList<>());
+                    Document document = XmlUtil.xmlFile2Document2(new ByteArrayInputStream(authBytes));
                     Element rootElement = XmlUtil.getRootElement(document);
                     if (rootElement == null) {
                         continue;
@@ -968,6 +1014,7 @@ public class NCCActionRefreshUtil {
                         action2AuthXmlPathMap.put(textContent, jar.getPath()
                                 + File.separatorChar
                                 + input2JarEntityMap.get(authorizeXml).getName());
+                        action2AuthLinesMap.put(textContent, authLines);
                     }
                 } catch (Exception e) {
                     e.printStackTrace();
@@ -1000,8 +1047,12 @@ public class NCCActionRefreshUtil {
                         }
                         vo.setAppcode(action2AppcodeMap.get(vo.getName()));
                         vo.setAuthPath(action2AuthXmlPathMap.get(vo.getName()));
+                        //这里的 vo.getName() 还是原始 action 全名，和鉴权 xml 里的 <action> 文本一致
+                        matchAuthRowColumn(action2AuthLinesMap.get(vo.getName()), vo.getName(), vo);
                         vo.setXmlPath(jar.getPath() + File.separatorChar + jarEntity.getName());
                         vo.setProject((project != null ? project.getBasePath() : null));
+                        //name 即将改写成 URL，先留一份原始点分 action 名给鉴权 xml 侧反查
+                        vo.setActionName(vo.getName());
                         vo.setName(ProjectNCConfigUtil.getNCClientIP() + ":"
                                 + StringUtil.get(ProjectNCConfigUtil.getNCClientPort(), "80")
                                 + "/nccloud/" + vo.getName().replace('.', '/') + ".do");
@@ -1030,6 +1081,32 @@ public class NCCActionRefreshUtil {
                 vo.setRow(x);
                 vo.setColumn(lines.get(x).indexOf(vo.getClazz()));
                 break;
+            }
+        }
+    }
+
+    /**
+     * 在鉴权 xml 里找 action 全限定名第一次出现的行/列（0-based，和 matchRowColumn 一致）。 <br>
+     * actionName 用鉴权 xml 里 &lt;action&gt; 的文本（可能有空白，匹配时 trim），找不到时保持 VO 默认的 0。
+     *
+     * @param lines      鉴权 xml 的所有行
+     * @param actionName action 全限定名
+     * @param vo         要写回行列信息的 action
+     */
+    private static void matchAuthRowColumn(List<String> lines, String actionName, NCCActionInfoVO vo) {
+        if (CollUtil.isEmpty(lines) || StringUtil.isBlank(actionName) || vo == null) {
+            return;
+        }
+
+        String name = actionName.trim();
+        for (int x = 0; x < lines.size(); x++) {
+            String line = lines.get(x);
+            int column = line.indexOf(name);
+            if (column >= 0) {
+                //字段名是 auth_row/auth_column，lombok 生成的也是 setAuth_row/setAuth_column
+                vo.setAuth_row(x);
+                vo.setAuth_column(column);
+                return;
             }
         }
     }

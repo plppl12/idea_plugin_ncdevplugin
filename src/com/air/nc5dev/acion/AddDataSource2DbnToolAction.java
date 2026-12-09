@@ -11,6 +11,7 @@ import com.air.nc5dev.util.jdbc.DatasourceConfigUtil;
 import com.air.nc5dev.vo.NCDataSourceVO;
 import com.intellij.execution.ui.ConsoleViewContentType;
 import com.intellij.openapi.actionSystem.AnActionEvent;
+import com.intellij.openapi.ui.Messages;
 
 import java.io.File;
 import java.io.IOException;
@@ -36,6 +37,13 @@ public class AddDataSource2DbnToolAction extends AbstractIdeaAction {
         List<NCDataSourceVO> dataSourceVOS = NCPropXmlUtil.getDataSourceVOS(e.getProject());
         if (dataSourceVOS == null || dataSourceVOS.isEmpty()) {
             ProjectUtil.warnNotification("没有找到 NC 配置的数据源，请检查 NC HOME 的 prop.xml！", e.getProject());
+            return;
+        }
+
+        int updateClassPath = Messages.showYesNoDialog(
+                "操作前一定要在IDEA数据源database里面手工随便新增几个数据源!乱写都可以，才可以点击此按钮!是否继续?"
+                , "询问", Messages.getQuestionIcon());
+        if (updateClassPath != Messages.OK) {
             return;
         }
 

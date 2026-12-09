@@ -6,6 +6,7 @@ import com.air.nc5dev.util.Icons;
 import com.air.nc5dev.util.NCCActionRefreshUtil;
 import com.air.nc5dev.util.StringUtil;
 import com.air.nc5dev.util.idea.LogUtil;
+import com.air.nc5dev.util.idea.ProjectUtil;
 import com.air.nc5dev.vo.NCCActionInfoVO;
 import com.intellij.codeInsight.daemon.DaemonCodeAnalyzer;
 import com.intellij.codeInsight.hints.FactoryInlayHintsCollector;
@@ -19,14 +20,10 @@ import com.intellij.codeInsight.hints.presentation.InlayPresentation;
 import com.intellij.codeInsight.hints.presentation.MouseButton;
 import com.intellij.codeInsight.hints.presentation.PresentationFactory;
 import com.intellij.openapi.editor.Editor;
-import com.intellij.openapi.fileEditor.OpenFileDescriptor;
 import com.intellij.openapi.progress.ProgressIndicator;
 import com.intellij.openapi.progress.Task;
 import com.intellij.openapi.project.DumbService;
 import com.intellij.openapi.project.Project;
-import com.intellij.openapi.ui.popup.JBPopup;
-import com.intellij.openapi.ui.popup.JBPopupFactory;
-import com.intellij.openapi.vfs.LocalFileSystem;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.openapi.vfs.VirtualFileManager;
 import com.intellij.psi.PsiAnonymousClass;
@@ -112,19 +109,26 @@ public class NcActionInlayHintProvider implements InlayHintsProvider<NoSettings>
                     return true;
                 }
 
-                //同一个 URL 只显示一次（一个 URL 可能在多个 xml 里重复配置）
-                Map<String, NCCActionInfoVO> byUrl = new LinkedHashMap<>();
+                // 同一个 URL + 同一个 XML 才算重复；同一个类在不同 XML 注册的多个 VO 都要保留，
+                // 否则工程 client / NCHOME 解压 / NCHOME jar 里只留一个，点击看不到其它注册位置。
+                Map<String, NCCActionInfoVO> byUrlAndXml = new LinkedHashMap<>();
                 for (NCCActionInfoVO vo : vos) {
                     String url = StringUtil.get(vo.getName());
-                    if (url.isEmpty() || byUrl.containsKey(url)) {
+                    if (url.isEmpty()) {
                         continue;
                     }
-                    byUrl.put(url, vo);
+                    String key = url + "|" + StringUtil.get(vo.getXmlPath());
+                    if (byUrlAndXml.containsKey(key)) {
+                        continue;
+                    }
+                    byUrlAndXml.put(key, vo);
                 }
-                if (byUrl.isEmpty()) {
+                if (byUrlAndXml.isEmpty()) {
                     return true;
                 }
-                final List<NCCActionInfoVO> targets = new ArrayList<>(byUrl.values());
+                final List<NCCActionInfoVO> targets = new ArrayList<>(byUrlAndXml.values());
+                // List.sort 稳定排序：工程 > NCHOME 解压 > NCHOME jar，同级保持缓存里原有顺序
+                targets.sort((left, right) -> Integer.compare(sourceRank(left), sourceRank(right)));
 
                 String text = describe(targets);
                 String tooltip = tooltip(targets);
@@ -336,19 +340,72 @@ public class NcActionInlayHintProvider implements InlayHintsProvider<NoSettings>
     }
 
     /**
-     * 一个可跳转目标：注册该 action 的 xml 文件 + 行/列（0-based）
+     * 来源优先级：工程源码 0 > NCHOME 解压 1 > NCHOME jar 2。 <br>
+     * 数字越小越靠前；配合稳定排序保证同级注册保持缓存里的原有顺序。
+     */
+    private static int sourceRank(@Nullable NCCActionInfoVO vo) {
+        if (vo == null) {
+            return 1;
+        }
+        if (vo.getFrom() == NCCActionInfoVO.FROM_SRC) {
+            return 0;
+        }
+        String xmlPath = StringUtil.get(vo.getXmlPath());
+        if (vo.getFrom() == NCCActionInfoVO.FROM_HOME
+                && xmlPath.toLowerCase(Locale.ROOT).contains(".jar")) {
+            return 2;
+        }
+        return 1;
+    }
+
+    /**
+     * 来源标注，显示在 chooser 列表的 detail 里，让用户看清每个目标来自哪。
+     */
+    @NotNull
+    private static String sourceLabel(@Nullable NCCActionInfoVO vo) {
+        int rank = sourceRank(vo);
+        if (rank == 0) {
+            return "（工程）";
+        }
+        if (rank == 2) {
+            return "（NCHOME-jar）";
+        }
+        return "（NCHOME解压）";
+    }
+
+    /**
+     * 一个可跳转目标：注册该 action 的 xml 文件 + 行/列（0-based）。 <br>
+     * file 解析不到（NCHOME 在项目外、xml 没进 VFS）时保留 path，交给 NcTargetChooser 后台刷新 VFS。
      */
     private static final class Target {
         final VirtualFile file;
+        /** 原始路径。file 为 null 时用它兜底打开，不能为 null（xmlPath 空串时该目标会被跳过）。 */
+        @NotNull
+        final String path;
         final int row;
         final int column;
         final String text;
+        /** 来源标注（工程 / NCHOME解压 / NCHOME-jar），显示在 chooser 列表的 detail 里。 */
+        @NotNull
+        final String detail;
 
         Target(@NotNull VirtualFile file, int row, int column, @NotNull String text) {
+            this(file, file.getPath(), row, column, text, "");
+        }
+
+        Target(@Nullable VirtualFile file, @NotNull String path, int row, int column,
+               @NotNull String text, @NotNull String detail) {
             this.file = file;
+            this.path = path;
             this.row = row;
             this.column = column;
             this.text = text;
+            this.detail = detail;
+        }
+
+        @NotNull
+        String getPath() {
+            return path;
         }
 
         @Override
@@ -358,18 +415,23 @@ public class NcActionInlayHintProvider implements InlayHintsProvider<NoSettings>
     }
 
     /**
-     * 把 action 信息转成「可跳转目标」，xml 文件找不到的跳过（比如 NCHOME 没配、jar 没解析出来）
+     * 把 action 信息转成「可跳转目标」。 <br>
+     * 注意：onClick 在 EDT，这里只做纯读解析（{@link #findFile}），绝不调用 refreshAndFindFileByIoFile
+     * （2020.3+ 在非 write-safe 上下文会抛 "Write-unsafe context!" 被吞掉）。解不到 VirtualFile 时
+     * 保留 path 照样构造目标，由 {@link NcTargetChooser} 在后台刷新 VFS 后打开。
      */
     @NotNull
     private static List<Target> buildTargets(@NotNull List<NCCActionInfoVO> vos) {
         List<Target> targets = new ArrayList<>(vos.size());
         for (NCCActionInfoVO vo : vos) {
-            VirtualFile vf = findFile(vo.getXmlPath());
-            if (vf == null) {
+            String xmlPath = StringUtil.get(vo.getXmlPath());
+            if (StringUtil.isBlank(xmlPath)) {
                 continue;
             }
+            // EDT 里只做纯读：已在 VFS 的工程内 xml / jar 内配置走这里；NCHOME 未进 VFS 的返回 null
+            VirtualFile vf = findFile(xmlPath);
             String url = displayUrl(vo.getName());
-            String file = fileName(vo.getXmlPath());
+            String file = fileName(xmlPath);
             String text = url.isEmpty() ? StringUtil.get(file) : url;
             String label = oneLine(vo.getLabel());
             if (!label.isEmpty()) {
@@ -378,59 +440,59 @@ public class NcActionInlayHintProvider implements InlayHintsProvider<NoSettings>
             if (file != null && !url.isEmpty()) {
                 text = text + "    " + file;
             }
-            targets.add(new Target(vf, vo.getRow(), vo.getColumn(), text));
+            // 解不到 file 也保留目标：path 取第一段（xmlPath 可能是多个路径用空格拼起来的），
+            // 交给 NcTargetChooser 后台刷新 VFS 后重新解析并精确跳转，失败给可见提示。
+            String path = vf == null ? firstPath(xmlPath) : vf.getPath();
+            targets.add(new Target(vf, path, vo.getRow(), vo.getColumn(), text, sourceLabel(vo)));
         }
         return targets;
     }
 
     /**
-     * 只有一个目标直接打开；多个目标弹 IDEA 标准的选择列表（JBPopupFactory 的 popup chooser），不自己造弹框。
+     * xmlPath 可能是多个路径用空格拼起来的，取一段作为「文件不在 VFS 时」的兜底路径。 <br>
+     * 先整体判断：如果整串本身就是一个真实存在的文件（NCHOME 路径可能含空格），就不能按空格切开，
+     * 否则交给 NcTargetChooser 后台刷新时会得到截断的错误路径。
      */
-    private static void openOrChoose(@NotNull Project project, @NotNull List<Target> targets) {
-        if (project.isDisposed() || targets.isEmpty()) {
-            return;
+    @NotNull
+    private static String firstPath(@NotNull String path) {
+        String value = path.trim();
+        if (new File(value).exists()) {
+            return value;
         }
-        if (targets.size() == 1) {
-            open(project, targets.get(0));
-            return;
-        }
-
-        JBPopup popup = JBPopupFactory.getInstance()
-                .createPopupChooserBuilder(targets)
-                .setTitle("选择要打开的 Action 配置")
-                .setItemChosenCallback(target -> open(project, target))
-                .createPopup();
-        popup.showInFocusCenter();
+        String[] parts = value.split("\\s+");
+        return parts.length == 0 ? "" : parts[0];
     }
 
     /**
-     * 用 OpenFileDescriptor 精确定位到 xml 的行/列。 <br>
-     * 注意：这里有意的 <b>不做 +1</b>。nc 解析出来的 row/column 是 0-based（matchRowColumn 是 lines 的下标），
-     * 而 OpenFileDescriptor 内部走 LazyRangeMarkerFactoryImpl.calculateOffset：
-     * 校验 0 &lt;= line &lt; document.getLineCount() 后直接 document.getLineStartOffset(line)，也是 0-based。
-     * 多加 1 反而会跳到下一行。
+     * 只有一个目标直接打开；多个目标弹 IDEA 标准选择列表。 <br>
+     * 真正的打开逻辑全部委托给 {@link NcTargetChooser#openOrChoose}：它已实现「file 为空时后台线程
+     * 刷新 VFS + EDT 里 OpenFileDescriptor 精确定位 + 失败可见提示」，这里只负责把 Action 的
+     * Target 转成 NcTargetChooser.Target，避免在 EDT 刷新 VFS（2020.3+ 会抛 "Write-unsafe context!"）。
      */
-    private static void open(@NotNull Project project, @NotNull Target target) {
-        if (target.file == null || !target.file.isValid()) {
+    private static void openOrChoose(@NotNull Project project, @NotNull List<Target> targets) {
+        if (project.isDisposed()) {
             return;
         }
-        int line = target.row < 0 ? 0 : target.row;
-        int column = target.column < 0 ? 0 : target.column;
-        try {
-            new OpenFileDescriptor(project, target.file, line, column).navigate(true);
-        } catch (Throwable ignore) {
-            //定位失败就只打开文件，别让点击完全没反应
-            try {
-                new OpenFileDescriptor(project, target.file).navigate(true);
-            } catch (Throwable ignore2) {
-                //文件打不开（比如已经被删）就不管了
-            }
+        if (targets.isEmpty()) {
+            // 配置找不到时以前是静默 return，用户点了看不到任何反馈 → 误以为"点击没反应"
+            ProjectUtil.errorNotification("没有找到可跳转的 Action 配置，请检查 NC Home 路径配置。", project);
+            LogUtil.infoAndHide("没有找到可跳转的 Action 配置。");
+            return;
         }
+
+        List<NcTargetChooser.Target> chooserTargets = new ArrayList<>(targets.size());
+        for (Target target : targets) {
+            chooserTargets.add(new NcTargetChooser.Target(
+                    target.file, target.path, target.row, target.column, target.text, target.detail));
+        }
+        NcTargetChooser.openOrChoose(project, "选择要打开的 Action 配置", chooserTargets);
     }
 
     /**
      * xmlPath → VirtualFile；支持工程/本地文件，也支持 nc 的 jar 内配置（"xx.jar/yyconfig/..."）。 <br>
-     * 有些类型的 xmlPath 是多个路径用空格拼起来的，这里逐个试，能找到哪个用哪个。
+     * 有些类型的 xmlPath 是多个路径用空格拼起来的，这里逐个试，能找到哪个用哪个。 <br>
+     * <b>只做纯读（findFileByNioPath / findFileByUrl），EDT 安全</b>；NCHOME 未进 VFS 的本地文件
+     * 解不到就返回 null，由 NcTargetChooser 后台刷新 VFS 后打开。
      */
     @Nullable
     private static VirtualFile findFile(@Nullable String path) {
@@ -438,8 +500,15 @@ public class NcActionInlayHintProvider implements InlayHintsProvider<NoSettings>
             return null;
         }
 
-        for (String one : path.trim().split("\\s+")) {
-            VirtualFile vf = findFile0(one);
+        // 先整体试一次：NCHOME 路径可能含空格，盲目按空格切会得到不存在的路径
+        String whole = path.trim();
+        VirtualFile vf = findFile0(whole);
+        if (vf != null) {
+            return vf;
+        }
+        // 有些类型的 xmlPath 是多个路径用空格拼起来的，再逐个试
+        for (String one : whole.split("\\s+")) {
+            vf = findFile0(one);
             if (vf != null) {
                 return vf;
             }
@@ -477,15 +546,9 @@ public class NcActionInlayHintProvider implements InlayHintsProvider<NoSettings>
             }
         }
 
-        //3. NCHOME 在项目外、文件还没进过 VFS（点开 NCHOME 里的 xml 最常见的情况）→ 刷新一次再找
-        try {
-            File file = new File(path);
-            if (file.isFile()) {
-                return LocalFileSystem.getInstance().refreshAndFindFileByIoFile(file);
-            }
-        } catch (Throwable ignore) {
-            //刷新失败 → 放弃
-        }
+        //3. 不再在 EDT 刷新 VFS：findFile 在 onClick 回调（EDT）里调用，refreshAndFindFileByIoFile
+        //   在 2020.3+ 非 write-safe 上下文会抛 "Write-unsafe context!" 被 catch 吞掉，等于白做。
+        //   NCHOME 里未进 VFS 的本地 xml 由 NcTargetChooser 在后台线程刷新 VFS 后再打开。
         return null;
     }
 

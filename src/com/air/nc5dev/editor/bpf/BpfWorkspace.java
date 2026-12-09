@@ -3,6 +3,7 @@ package com.air.nc5dev.editor.bpf;
 import com.intellij.ide.util.PropertiesComponent;
 import com.air.nc5dev.editor.bpf.model.*;
 import com.air.nc5dev.editor.bpf.util.BpfAttrs;
+import com.air.nc5dev.editor.bpf.util.BpfCanvasLayout;
 import com.air.nc5dev.editor.bpf.util.BpfGeometry;
 import com.air.nc5dev.util.meta.consts.PropertyDataTypeEnum;
 import com.air.nc5dev.editor.common.CanvasSideRail;
@@ -151,6 +152,7 @@ final class BpfWorkspace implements BpfContracts.Workspace {
     }
 
     private final Project project;
+    private final VirtualFile file;
     private final BpfDocument model;
     private final BpfSession session;
     private final JPanel panel = new JPanel(new BorderLayout());
@@ -212,6 +214,7 @@ final class BpfWorkspace implements BpfContracts.Workspace {
 
     BpfWorkspace(Project project, VirtualFile file, BpfLoadResult result) {
         this.project = project;
+        this.file = file;
         model = new BpfDocument(result.document(), result.sourceImage());
         image = (BpfXmlSupport.Image) result.sourceImage();
         baseline = result.text();
@@ -224,23 +227,26 @@ final class BpfWorkspace implements BpfContracts.Workspace {
                 this::businessOperationItems, this::applyBusinessOperations);
         // 工具栏与画板右键菜单共用同一批动作，避免两处逻辑漂移；
         // 工具栏用可换行布局，窄窗口下按钮自动折行，末尾的「发布元数据…」不再被裁掉。
+        // 低频动作（新增/删除/关联/复制等）仅在右键菜单出现，工具栏构建时按 inToolbar 过滤。
         canvasActions = new ArrayList<>();
-        canvasActions.add(new CanvasAction("新增业务操作", "在画板新建一个业务操作节点", () -> add(BpfNodeKind.BUSIOPERATION)));
-        canvasActions.add(new CanvasAction("新增操作接口", "在画板新建一个操作接口节点", () -> add(BpfNodeKind.OPINTERFACE)));
-        canvasActions.add(new CanvasAction("新增方法", "在选中的操作接口下新增方法", () -> add(BpfNodeKind.OPERATION)));
-        canvasActions.add(new CanvasAction("新增参数", "在选中的方法下新增参数", () -> add(BpfNodeKind.PARAMETER)));
-        canvasActions.add(new CanvasAction("关联方法", "把选中的业务操作关联到方法", this::link));
-        canvasActions.add(new CanvasAction("删除", "删除选中的节点或关联", this::remove));
+        canvasActions.add(new CanvasAction("新增业务操作", "在画板新建一个业务操作节点", () -> add(BpfNodeKind.BUSIOPERATION), false));
+        canvasActions.add(new CanvasAction("新增操作接口", "在画板新建一个操作接口节点", () -> add(BpfNodeKind.OPINTERFACE), false));
+        canvasActions.add(new CanvasAction("新增方法", "在选中的操作接口下新增方法", () -> add(BpfNodeKind.OPERATION), false));
+        canvasActions.add(new CanvasAction("新增参数", "在选中的方法下新增参数", () -> add(BpfNodeKind.PARAMETER), false));
+        canvasActions.add(new CanvasAction("关联方法", "把选中的业务操作关联到方法", this::link, false));
+        canvasActions.add(new CanvasAction("删除", "删除选中的节点或关联", this::remove, false));
         canvasActions.add(new CanvasAction("参数上移", "把选中的参数上移一行", () -> move(true)));
         canvasActions.add(new CanvasAction("参数下移", "把选中的参数下移一行", () -> move(false)));
         canvasActions.add(new CanvasAction("撤销", "撤销上一步编辑", () -> restore(undo, redo)));
         canvasActions.add(new CanvasAction("重做", "重做上一步撤销", () -> restore(redo, undo)));
-        canvasActions.add(new CanvasAction("复制 BPF 文件…", "从当前 BPF 创建独立副本", () -> BpfFileActions.duplicate(project, file)));
+        canvasActions.add(new CanvasAction("复制 BPF 文件…", "从当前 BPF 创建独立副本", () -> BpfFileActions.duplicate(project, file), false));
         canvasActions.add(new CanvasAction("恢复默认布局", "恢复四块面板的默认比例、展开状态与停靠布局", this::resetLayout));
+        canvasActions.add(new CanvasAction("重新自动布局", "按类型重新排列画板节点", this::autoLayout));
         canvasActions.add(new CanvasAction("发布元数据…", "把当前 BPF 按官方逻辑发布到数据库", this::publishMetadata));
 
         JPanel toolbar = new JPanel(new WrapLayout(FlowLayout.LEADING));
         for (CanvasAction action : canvasActions) {
+            if (!action.inToolbar) continue;
             JButton button = new JButton(action.label);
             button.setToolTipText(action.tooltip);
             button.addActionListener(event -> action.run.run());
@@ -437,6 +443,23 @@ final class BpfWorkspace implements BpfContracts.Workspace {
         status.setText("已恢复默认布局");
     }
 
+    /**
+     * 重新自动布局：按节点类型排列画板并写回坐标。
+     * BPF 连线没有 BMF 那种 points 子元素（只有 points 属性且画板不渲染折点），故无需清理折点。
+     */
+    private void autoLayout() {
+        if (!commitCell()) return;
+        String before = currentXml();
+        boolean changed = BpfCanvasLayout.arrange(model);
+        if (!changed) {
+            status.setText("画板已按当前模型自动排列");
+            return;
+        }
+        // edited 把布局前的 XML 压入撤销栈并刷新大纲/画板；before 必须在改坐标前取。
+        edited(before, selection != null ? selection : model.component());
+        status.setText("已重新自动布局");
+    }
+
     private void restoreDefaultDocks() {
         if (splitSplitter.getFirstComponent() != contentSplitter) {
             splitSplitter.setFirstComponent(contentSplitter);
@@ -563,16 +586,22 @@ final class BpfWorkspace implements BpfContracts.Workspace {
         return menu;
     }
 
-    /** 工具栏与右键菜单共用的一个动作定义。 */
+    /** 工具栏与右键菜单共用的一个动作定义；inToolbar=false 时只出现在右键菜单。 */
     private static final class CanvasAction {
         final String label;
         final String tooltip;
         final Runnable run;
+        final boolean inToolbar;
 
         CanvasAction(String label, String tooltip, Runnable run) {
+            this(label, tooltip, run, true);
+        }
+
+        CanvasAction(String label, String tooltip, Runnable run, boolean inToolbar) {
             this.label = label;
             this.tooltip = tooltip;
             this.run = run;
+            this.inToolbar = inToolbar;
         }
     }
 

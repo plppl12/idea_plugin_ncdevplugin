@@ -60,6 +60,11 @@ public class RequestMappingItemProvider implements ChooseByNameItemProvider {
      */
     public static final Map<String, Map<String, List<NCCActionInfoVO>>> ALL_ACTIONS_BY_CLASS = new ConcurrentHashMap<>(3_0000);
     /**
+     * 所有的 action 信息按原始点分 action 名索引, key=project getBasePath(), value={key=action 名小写，value=该 action 注册的信息列表} <br>
+     * 鉴权 xml 里只有 action 名，没有类名/URL，用这个索引反查对应的 action 配置 xml；内层 list 用同步 list 包了一层。
+     */
+    public static final Map<String, Map<String, List<NCCActionInfoVO>>> ALL_ACTIONS_BY_ACTION_NAME = new ConcurrentHashMap<>(3_0000);
+    /**
      * 所有的 url信息, key=project getBasePath(),value=是否已经扫描了 nchome信息
      */
     private static Map<String, AtomicBoolean> INITED_MAP = new ConcurrentHashMap<>();
@@ -124,6 +129,65 @@ public class RequestMappingItemProvider implements ChooseByNameItemProvider {
         }
 
         return new ArrayList<>(list);
+    }
+
+    /**
+     * 按原始点分 action 名查对应的 action 配置（给鉴权 xml 内联提示反查用）。 <br>
+     * 先走 {@link #ALL_ACTIONS_BY_ACTION_NAME} 内存缓存；索引被 build 清掉后降级从 {@link #ALL_ACTIONS} 按 actionName 再筛一遍。 <br>
+     * 不扫磁盘，所以不会拖慢高亮。
+     *
+     * @param project    项目
+     * @param actionName 鉴权 xml 里 &lt;action&gt; 的原始点分名
+     * @return 查不到返回空 list；查到返回副本，调用方（EDT/高亮线程）可以放心遍历
+     */
+    public static List<NCCActionInfoVO> findByActionName(Project project, String actionName) {
+        if (project == null || StringUtil.isBlank(actionName)) {
+            return Collections.emptyList();
+        }
+
+        String key = getKey(project);
+        if (key == null) {
+            return Collections.emptyList();
+        }
+
+        //先走按 action 名的索引
+        Map<String, List<NCCActionInfoVO>> map = ALL_ACTIONS_BY_ACTION_NAME.get(key);
+        if (!CollUtil.isEmpty(map)) {
+            List<NCCActionInfoVO> list = map.get(actionName.trim().toLowerCase(Locale.ROOT));
+            if (!CollUtil.isEmpty(list)) {
+                return new ArrayList<>(list);
+            }
+        }
+
+        //索引为空或没命中都走兜底，NCHOME 的 VO 一直在 ALL_ACTIONS 里
+        return findByActionNameFromAll(key, actionName);
+    }
+
+    /**
+     * findByActionName 的兜底：索引被 reloadProjectAction 清掉后，NCHOME 的 VO 还在 ALL_ACTIONS 全量缓存里。
+     *
+     * @param key        项目 key，见 {@link #getKey(Project)}
+     * @param actionName 鉴权 xml 里 &lt;action&gt; 的原始点分名
+     * @return 查不到返回空 list；查到返回副本
+     */
+    private static List<NCCActionInfoVO> findByActionNameFromAll(String key, String actionName) {
+        Map<String, NCCActionInfoVO> map = ALL_ACTIONS.get(key);
+        if (CollUtil.isEmpty(map)) {
+            return Collections.emptyList();
+        }
+
+        String name = actionName.trim();
+        List<NCCActionInfoVO> result = new ArrayList<>();
+        //遍历 ConcurrentHashMap 时先拷贝一份再过滤，避免和其他线程写缓存相互干扰
+        for (NCCActionInfoVO vo : new ArrayList<>(map.values())) {
+            if (vo == null || vo.getType() != NCCActionInfoVO.TYPE_ACTION || StringUtil.isBlank(vo.getActionName())) {
+                continue;
+            }
+            if (name.equalsIgnoreCase(vo.getActionName().trim())) {
+                result.add(vo);
+            }
+        }
+        return result;
     }
 
     /**

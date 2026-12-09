@@ -1,7 +1,6 @@
 package com.air.nc5dev.listeners;
 
 import com.air.nc5dev.acion.ExportChangeCodeFilesAction;
-import com.air.nc5dev.acion.HelpMeAction;
 import com.air.nc5dev.acion.OpenIntefaceInNCHOMEUpmFileAction;
 import com.air.nc5dev.component.SubscribeEventAutoCopyNccClientFilesComponent;
 import com.air.nc5dev.nccrequstsearch.RequestMappingItemProvider;
@@ -13,17 +12,13 @@ import com.air.nc5dev.util.StringUtil;
 import com.air.nc5dev.util.idea.LogUtil;
 import com.air.nc5dev.util.idea.ProjectUtil;
 import com.intellij.execution.ui.ConsoleViewContentType;
-import com.intellij.ide.BrowserUtil;
 import com.intellij.ide.projectView.ProjectView;
-import com.intellij.openapi.application.ApplicationManager;
-import com.intellij.openapi.application.ReadAction;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.startup.StartupActivity;
 import com.melloware.jintellitype.JIntellitype;
 import org.jetbrains.annotations.NotNull;
 
 import java.awt.event.KeyEvent;
-import java.net.URL;
 import java.util.Scanner;
 import java.util.concurrent.TimeUnit;
 
@@ -44,10 +39,14 @@ public class ProjectOpenListener implements StartupActivity.DumbAware {
         ProjectUtil.setProject(project);
         ProjectNCConfigUtil.initConfigFile(project);
         OpenIntefaceInNCHOMEUpmFileAction.scanOnProjectOpen(project);
-        ProjectUtil.notifyAndHide("(15秒后自动消失)欢迎使用IDEA-NC插件,有关插件使用信息,您可以参考 NC 开发插件配置" +
-                        " 菜单里的 关于我(https://gitee.com/yhlx/idea_plugin_nc5devplugin    QQ209308343)." +
-                        "\n当前项目配置的NCHOME路径:" + ProjectNCConfigUtil.getNCHomePath(), project
-                , (int) TimeUnit.SECONDS.toMillis(15L));
+        ProjectUtil.notifyAndHide(
+                "有关插件使用信息,您可以点击插件菜单里的 关于我(QQ209308343)."
+                        + "\n有能力的欢迎请我喝杯咖啡或者给项目合作。"
+                        + "\n当前项目配置的NCHOME路径:" + ProjectNCConfigUtil.getNCHomePath()
+                        + " ,(25秒后自动消失) "
+                , project
+                , (int) TimeUnit.SECONDS.toMillis(25L)
+        );
 
         if (!"Y".equalsIgnoreCase(ProjectNCConfigUtil.getConfigValue(project, "what_new_showed"))) {
             try {
