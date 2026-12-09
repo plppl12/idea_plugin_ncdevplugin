@@ -1,27 +1,15 @@
 package com.air.nc5dev.editor.hints;
 
 import com.air.nc5dev.nccrequstsearch.RequestMappingItemProvider;
-import com.air.nc5dev.util.CollUtil;
 import com.air.nc5dev.util.Icons;
 import com.air.nc5dev.util.StringUtil;
-import com.air.nc5dev.util.idea.LogUtil;
 import com.air.nc5dev.util.idea.ProjectUtil;
 import com.air.nc5dev.vo.NCCActionInfoVO;
-import com.intellij.codeInsight.daemon.DaemonCodeAnalyzer;
-import com.intellij.codeInsight.hints.FactoryInlayHintsCollector;
-import com.intellij.codeInsight.hints.ImmediateConfigurable;
-import com.intellij.codeInsight.hints.InlayHintsCollector;
-import com.intellij.codeInsight.hints.InlayHintsProvider;
-import com.intellij.codeInsight.hints.InlayHintsSink;
-import com.intellij.codeInsight.hints.NoSettings;
-import com.intellij.codeInsight.hints.SettingsKey;
+import com.intellij.codeInsight.hints.*;
 import com.intellij.codeInsight.hints.presentation.InlayPresentation;
 import com.intellij.codeInsight.hints.presentation.MouseButton;
 import com.intellij.codeInsight.hints.presentation.PresentationFactory;
 import com.intellij.openapi.editor.Editor;
-import com.intellij.openapi.progress.ProgressIndicator;
-import com.intellij.openapi.progress.Task;
-import com.intellij.openapi.project.DumbService;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.vfs.LocalFileSystem;
 import com.intellij.openapi.vfs.VirtualFile;
@@ -32,26 +20,15 @@ import com.intellij.psi.xml.XmlTag;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
-import javax.swing.JPanel;
+import javax.swing.*;
 import java.io.File;
-import java.util.ArrayList;
-import java.util.HashSet;
-import java.util.List;
-import java.util.Locale;
-import java.util.Map;
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.*;
 
 /**
  * action 配置 xml 的 <code>&lt;name&gt;</code> 行右边显示「鉴权 xml 文件名-appcode」，点击跳到鉴权 xml 里这个 action 所在行。 <br>
  * 参考 {@link NcUpmInlayHintProvider} 的「显示提示 + 点击跳转」交互；只查内存缓存，扫盘丢后台，不拖慢高亮。
  */
 public class NcActionAuthInlayProvider implements InlayHintsProvider<NoSettings> {
-
-    /**
-     * 已经预热过的项目, key=project getBasePath()，保证每个项目只后台扫描一次
-     */
-    private static final Set<String> WARMING = ConcurrentHashMap.newKeySet();
 
     @Override
     public InlayHintsCollector getCollectorFor(@NotNull PsiFile psiFile
@@ -71,135 +48,258 @@ public class NcActionAuthInlayProvider implements InlayHintsProvider<NoSettings>
                     return true;
                 }
                 XmlTag tag = (XmlTag) element;
-                if (!"name".equals(tag.getName())) {
-                    return true;
-                }
-                PsiElement parent = tag.getParent();
-                if (!(parent instanceof XmlTag) || !"action".equals(((XmlTag) parent).getName())) {
-                    return true;
-                }
-
                 Project project = element.getProject();
                 if (project.isDefault() || project.isDisposed()) {
                     return true;
                 }
 
-                //从同一个 <action> 里取 <clazz>，拿它反查 action/鉴权信息
-                XmlTag clazzTag = ((XmlTag) parent).findFirstSubTag("clazz");
-                String clazz = clazzTag == null ? "" : clazzTag.getValue().getText().trim();
-                if (clazz.isEmpty()) {
+                VirtualFile file = psiFile.getVirtualFile();
+                VirtualFile directory = file == null ? null : file.getParent();
+                String folder = directory == null ? "" : directory.getName().toLowerCase(Locale.ROOT);
+                boolean registration = folder.equals("action") || folder.equals("actions");
+                boolean authorization = folder.equals("authorize") || folder.equals("authorizes");
+                if (!registration && !authorization) {
+                    return true;
+                }
+                NcActionInlayHintProvider.warmUp(project);
+                if (registration && "clazz".equals(tag.getName()) && tag.getParent() instanceof XmlTag
+                        && "action".equals(((XmlTag) tag.getParent()).getName())) {
+                    String name = tag.getValue().getText().trim();
+                    if (!name.isEmpty()) {
+                        addJavaHint(tag, sink, project, List.of(name));
+                    }
+                }
+
+                //方向一：action xml 的 <action><name>xxx</name></action> → 鉴权 xml
+                if (registration && "name".equals(tag.getName())) {
+                    PsiElement parent = tag.getParent();
+                    if (!(parent instanceof XmlTag) || !"action".equals(((XmlTag) parent).getName())) {
+                        return true;
+                    }
+
+                    //从同一个 <action> 里取 <clazz>，拿它反查 action/鉴权信息
+                    XmlTag clazzTag = ((XmlTag) parent).findFirstSubTag("clazz");
+                    String clazz = clazzTag == null ? "" : clazzTag.getValue().getText().trim();
+                    if (clazz.isEmpty()) {
+                        return true;
+                    }
+
+                    //<name> 里是原始点分 action 名，用来按 action 名索引补查其它来源的鉴权配置
+                    String actionName = tag.getValue().getText().trim();
+                    List<NCCActionInfoVO> authVos = findAuthVos(project, actionName);
+                    if (authVos.isEmpty()) {
+                        //缓存还是空的 → 后台扫一次；扫描过但这个类没有鉴权配置 → 什么都不显示
+                        NcActionInlayHintProvider.warmUp(project);
+                        return true;
+                    }
+
+                    //多个来源时和方向二保持一致，让用户一眼看出有几个候选
+                    String text = describe(authVos.get(0))
+                            + (authVos.size() == 1 ? "" : " +" + (authVos.size() - 1));
+                    String tooltip = tooltip(authVos);
+
+                    PresentationFactory factory = getFactory();
+                    InlayPresentation content = factory.seq(factory.icon(Icons.UPM), factory.text(text));
+                    InlayPresentation withTip = factory.withTooltip(tooltip, content);
+                    InlayPresentation clickable = factory.onClick(withTip, MouseButton.Left, (event, payload) -> {
+                        openAuthOrChoose(project, authVos);
+                        return null;
+                    });
+
+                    sink.addInlineElement(tag.getTextRange().getEndOffset(), true, clickable);
                     return true;
                 }
 
-                List<NCCActionInfoVO> authVos = findAuthVos(project, clazz);
-                if (authVos.isEmpty()) {
-                    //缓存还是空的 → 后台扫一次；扫描过但这个类没有鉴权配置 → 什么都不显示
-                    warmUp(project);
-                    return true;
+                //方向二：鉴权 xml 的 <action>pp.xxx.SomeAction</action> → 注册它的 action xml。 <br>
+                //鉴权侧是纯文本；action xml 的 <action> 是容器，带 <name> 子标签，靠这个区分两个方向。
+                if (authorization && "action".equals(tag.getName()) && tag.findFirstSubTag("name") == null
+                        && tag.findFirstSubTag("clazz") == null && isAuthActionTag(tag)) {
+                    String actionName = tag.getValue().getText().trim();
+                    if (!actionName.isEmpty()) {
+                        List<NCCActionInfoVO> actionVos = actionConfigVos(project, actionName);
+                        if (actionVos.isEmpty()) {
+                            //索引被 build 清掉后首次可能查不到 → 后台扫一次，扫完重启高亮刷新提示
+                            NcActionInlayHintProvider.warmUp(project);
+                        } else {
+                            addJavaHint(tag, sink, project, actionVos.stream().map(NCCActionInfoVO::getClazz)
+                                    .distinct().collect(java.util.stream.Collectors.toList()));
+                            String text = describeActionConfig(actionVos.get(0))
+                                    + (actionVos.size() == 1 ? "" : " +" + (actionVos.size() - 1));
+                            String tooltip = actionConfigTooltip(actionVos);
+
+                            PresentationFactory factory = getFactory();
+                            InlayPresentation content = factory.seq(factory.icon(Icons.UPM), factory.text(text));
+                            InlayPresentation withTip = factory.withTooltip(tooltip, content);
+                            InlayPresentation clickable = factory.onClick(withTip, MouseButton.Left,
+                                    (event, payload) -> {
+                                openActionConfigOrChoose(project, actionVos);
+                                return null;
+                            });
+
+                            sink.addInlineElement(tag.getTextRange().getEndOffset(), true, clickable);
+                        }
+                    }
                 }
+                return true;
+            }
 
-                String text = describe(authVos.get(0));
-                String tooltip = tooltip(authVos);
-
-                PresentationFactory factory = getFactory();
-                InlayPresentation content = factory.seq(factory.icon(Icons.UPM), factory.text(text));
-                InlayPresentation withTip = factory.withTooltip(tooltip, content);
-                InlayPresentation clickable = factory.onClick(withTip, MouseButton.Left, (event, payload) -> {
-                    openAuthOrChoose(project, authVos);
+            private void addJavaHint(XmlTag tag, InlayHintsSink sink, Project project, List<String> classes) {
+                var factory = getFactory();
+                var hint = factory.onClick(factory.text(" Java 实现 "), MouseButton.Left, (event, payload) -> {
+                    NcActionJavaTargets.open(project, classes);
                     return null;
                 });
-
-                sink.addInlineElement(tag.getTextRange().getEndOffset(), true, clickable);
-                return true;
+                sink.addInlineElement(tag.getTextRange().getEndOffset(), true, hint);
             }
         };
     }
 
-    /**
-     * 查这个类的鉴权信息：先走「按类名」索引；索引被 build 清掉后，降级从全量缓存 ALL_ACTIONS 里按 clazz 再筛一遍。 <br>
-     * NCHOME 的 VO 一直在 ALL_ACTIONS 里，不会被 reloadProjectAction 清索引的操作影响，
-     * 否则用户的 action xml 在 NCHOME 的 hotwebs/.../yyconfig 下时提示会「时灵时不灵」。
-     */
-    @NotNull
-    private static List<NCCActionInfoVO> findAuthVos(@NotNull Project project, @NotNull String clazz) {
+    public static List<NCCActionInfoVO> findAuthVos(Project project, String actionName) {
         List<NCCActionInfoVO> result = new ArrayList<>();
-        for (NCCActionInfoVO vo : RequestMappingItemProvider.findByClass(project, clazz)) {
-            if (hasAuth(vo)) {
+        Set<String> seen = new HashSet<>();
+        for (NCCActionInfoVO vo : RequestMappingItemProvider.findByActionName(project, actionName)) {
+            if (StringUtil.isBlank(vo.getXmlPath()) && !StringUtil.isBlank(vo.getAuthPath())
+                    && seen.add(vo.getAuthPath() + "|" + vo.getAuth_row() + "|" + vo.getAuth_column())) {
                 result.add(vo);
             }
         }
-        if (!result.isEmpty()) {
-            return result;
-        }
-
-        String key = RequestMappingItemProvider.getKey(project);
-        if (key == null) {
-            return result;
-        }
-        Map<String, NCCActionInfoVO> all = RequestMappingItemProvider.ALL_ACTIONS.get(key);
-        if (CollUtil.isEmpty(all)) {
-            return result;
-        }
-
-        String name = clazz.trim();
-        //遍历 ConcurrentHashMap 时先拷贝一份再过滤，避免和其他线程写缓存相互干扰
-        for (NCCActionInfoVO vo : new ArrayList<>(all.values())) {
-            if (!hasAuth(vo) || vo.getClazz() == null) {
-                continue;
-            }
-            if (name.equalsIgnoreCase(vo.getClazz().trim())) {
-                result.add(vo);
-            }
-        }
+        result.sort(Comparator.comparingInt(NcActionAuthInlayProvider::sourceRank).reversed()
+                .thenComparing(NCCActionInfoVO::getAuthPath));
         return result;
     }
 
     /**
-     * 只有 action 类型、且配了鉴权 xml 的 VO 才显示提示
+     * 鉴权 xml 结构是 <code>&lt;authorizes&gt;&lt;authorize&gt;&lt;actions&gt;&lt;action&gt;点分名&lt;/action&gt;</code>。 <br>
+     * 父标签必须是 actions、祖父标签必须是 authorize，避免把其它 xml 里同名的纯文本 action 误判成鉴权配置。
      */
-    private static boolean hasAuth(@Nullable NCCActionInfoVO vo) {
-        return vo != null && vo.getType() == NCCActionInfoVO.TYPE_ACTION && !StringUtil.isBlank(vo.getAuthPath());
+    private static boolean isAuthActionTag(@NotNull XmlTag tag) {
+        PsiElement parent = tag.getParent();
+        if (!(parent instanceof XmlTag) || !"actions".equals(((XmlTag) parent).getName())) {
+            return false;
+        }
+        PsiElement grandParent = parent.getParent();
+        return grandParent instanceof XmlTag && "authorize".equals(((XmlTag) grandParent).getName());
     }
 
     /**
-     * 首次没有缓存时预热：后台扫一次工程/NCHOME 里的 action 配置，扫完重启高亮把提示刷出来。 <br>
-     * 走 initScan（幂等，首次会 loadNCHome），只调 reloadProjectAction 永远扫不到 NCHOME。 <br>
-     * 不能在 collect 里同步扫，否则会卡住高亮线程。
+     * 按鉴权 xml 里的点分 action 名反查注册它的 action xml：只保留 action 类型且配了 xmlPath 的记录，
+     * 同文件同行同列去重，再按来源优先级排序（工程 &gt; NCHOME 解压 &gt; NCHOME jar）。
      */
-    private static void warmUp(@NotNull Project project) {
-        String basePath = project.getBasePath();
-        final String key = basePath == null ? "" : basePath;
-        if (RequestMappingItemProvider.ALL_ACTIONS_BY_CLASS.containsKey(key)) {
-            return;
+    public static void openRegistration(Project project, String name) {
+        openActionConfigOrChoose(project, actionConfigVos(project, name));
+    }
+
+    private static List<NCCActionInfoVO> actionConfigVos(@NotNull Project project, @NotNull String actionName) {
+        List<NCCActionInfoVO> result = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        for (NCCActionInfoVO vo : RequestMappingItemProvider.findByActionName(project, actionName)) {
+            if (vo == null || vo.getType() != NCCActionInfoVO.TYPE_ACTION || StringUtil.isBlank(vo.getXmlPath())) {
+                continue;
+            }
+            String path = vo.getXmlPath().trim();
+            String key = path + "|" + vo.getRow() + "|" + vo.getColumn();
+            if (!seen.add(key)) {
+                continue;
+            }
+            result.add(vo);
         }
-        if (DumbService.getInstance(project).isDumb()) {
-            //索引没好，扫也扫不出来，等 smart 模式时再试
-            return;
+        //List.sort 是稳定排序，同级保持缓存里原有顺序
+        result.sort((a, b) -> Integer.compare(sourceRank(b), sourceRank(a)));
+        return result;
+    }
+
+    /**
+     * 来源优先级：工程源码 3，NCHOME 解压 2，NCHOME jar 1，其它 0。
+     */
+    private static int sourceRank(@NotNull NCCActionInfoVO vo) {
+        if (vo.getFrom() == NCCActionInfoVO.FROM_SRC) {
+            return 3;
         }
-        if (!WARMING.add(key)) {
+        if (vo.getFrom() == NCCActionInfoVO.FROM_HOME) {
+            return isJarPath(StringUtil.isBlank(vo.getXmlPath()) ? vo.getAuthPath() : vo.getXmlPath()) ? 1 : 2;
+        }
+        return 0;
+    }
+
+    /**
+     * jar 内的配置路径形如 "xx.jar/yyconfig/a.xml"，和 NCHOME 解压目录区分开。
+     */
+    private static boolean isJarPath(@Nullable String path) {
+        return !StringUtil.isBlank(path) && path.toLowerCase(Locale.ROOT).contains(".jar");
+    }
+
+    /**
+     * 跳转列表/tooltip 里显示的来源标注
+     */
+    @NotNull
+    private static String sourceLabel(@NotNull NCCActionInfoVO vo) {
+        int rank = sourceRank(vo);
+        if (rank == 3) {
+            return "（工程）";
+        }
+        if (rank == 2) {
+            return "（NCHOME解压）";
+        }
+        if (rank == 1) {
+            return "（NCHOME-jar）";
+        }
+        return "";
+    }
+
+    /**
+     * 鉴权 xml 那一行右边的文字：action xml 文件名[-label]，多个时后面追加 "+N"。
+     */
+    @NotNull
+    private static String describeActionConfig(@NotNull NCCActionInfoVO vo) {
+        String file = StringUtil.get(fileName(vo.getXmlPath()));
+        String label = oneLine(vo.getLabel());
+        return label.isEmpty() ? file : file + "-" + label;
+    }
+
+    /**
+     * 鼠标悬浮提示：列出每个 action xml 的文件名、来源和 URL，并说明点击行为。
+     */
+    @NotNull
+    private static String actionConfigTooltip(@NotNull List<NCCActionInfoVO> vos) {
+        StringBuilder sb = new StringBuilder("<html>");
+        for (NCCActionInfoVO vo : vos) {
+            sb.append("Action 配置: ").append(escape(StringUtil.get(fileName(vo.getXmlPath()))))
+                    .append(sourceLabel(vo)).append("<br>");
+            String url = oneLine(vo.getName());
+            if (!url.isEmpty()) {
+                sb.append("URL: ").append(escape(url)).append("<br>");
+            }
+        }
+        sb.append("<font color='gray'>点击跳到注册该 action 的 xml 配置</font>");
+        sb.append("</html>");
+        return sb.toString();
+    }
+
+    /**
+     * 点击后跳到 action xml：单个直接打开，多个弹 IDEA 标准列表；行列直接用 VO 里的 0-based 值。 <br>
+     * findFile 只在点击时调用，不拖慢高亮；解析不到时用 path 兜底，由 chooser 在后台刷新 VFS 再解析。
+     */
+    private static void openActionConfigOrChoose(@NotNull Project project, @NotNull List<NCCActionInfoVO> vos) {
+        if (project.isDisposed()) {
             return;
         }
 
-        new Task.Backgroundable(project, "扫描 NC action 配置...", false) {
-            @Override
-            public void run(@NotNull ProgressIndicator indicator) {
-                try {
-                    //initScan 内部有 INITED_MAP 保护，首次会 loadNCHome 把 NCHOME 的配置也扫进来
-                    RequestMappingItemProvider.getMe().initScan(project);
-                } catch (Throwable e) {
-                    //扫描失败就把标记去掉，下次编辑时还能再试
-                    WARMING.remove(key);
-                    LogUtil.infoAndHide("扫描 NC action 配置失败:" + e.getMessage());
-                }
+        List<NcTargetChooser.Target> targets = new ArrayList<>();
+        for (NCCActionInfoVO vo : vos) {
+            String path = StringUtil.get(vo.getXmlPath());
+            if (path.isEmpty()) {
+                continue;
             }
+            String detail = sourceLabel(vo) + " " + path;
+            targets.add(new NcTargetChooser.Target(findFile(path), path,
+                    vo.getRow(), vo.getColumn(), describeActionConfig(vo), detail));
+        }
 
-            @Override
-            public void onSuccess() {
-                if (!project.isDisposed()) {
-                    DaemonCodeAnalyzer.getInstance(project).restart();
-                }
-            }
-        }.queue();
+        if (targets.isEmpty()) {
+            ProjectUtil.errorNotification("没有找到可打开的 Action 配置 xml。", project);
+            return;
+        }
+        NcTargetChooser.openOrChoose(project, "打开 Action 配置", targets);
     }
 
     /**
@@ -219,7 +319,8 @@ public class NcActionAuthInlayProvider implements InlayHintsProvider<NoSettings>
     private static String tooltip(@NotNull List<NCCActionInfoVO> vos) {
         StringBuilder sb = new StringBuilder("<html>");
         for (NCCActionInfoVO vo : vos) {
-            sb.append("鉴权文件: ").append(escape(StringUtil.get(fileName(vo.getAuthPath())))).append("<br>");
+            sb.append("鉴权文件: ").append(escape(StringUtil.get(fileName(vo.getAuthPath()))))
+                    .append(escape(sourceLabel(vo))).append("<br>");
             if (!StringUtil.isBlank(vo.getAppcode())) {
                 sb.append("appcode: ").append(escape(oneLine(vo.getAppcode()))).append("<br>");
             }
@@ -233,28 +334,35 @@ public class NcActionAuthInlayProvider implements InlayHintsProvider<NoSettings>
      * 一个 VO 可能对应多个鉴权 xml，用 IDEA 标准列表让用户选跳哪个。 <br>
      * row/column 都是 0-based，NcTargetChooser 内部走 ProjectUtil.openFile → LogicalPosition，直接传原值。
      */
-    private static void openAuthOrChoose(@NotNull Project project, @NotNull List<NCCActionInfoVO> vos) {
+    public static void openAuthOrChoose(@NotNull Project project, @NotNull List<NCCActionInfoVO> vos) {
         if (project.isDisposed()) {
             return;
         }
 
         List<NcTargetChooser.Target> targets = new ArrayList<>();
         Set<String> seen = new HashSet<>();
-        for (NCCActionInfoVO vo : vos) {
+        List<NCCActionInfoVO> ordered = new ArrayList<>(vos);
+        ordered.sort(Comparator.comparingInt(NcActionAuthInlayProvider::sourceRank).reversed()
+                .thenComparing(NCCActionInfoVO::getAuthPath));
+        for (NCCActionInfoVO vo : ordered) {
             if (StringUtil.isBlank(vo.getAuthPath())) {
                 continue;
             }
+            String path = vo.getAuthPath();
             VirtualFile vf = findFile(vo.getAuthPath());
-            if (vf == null) {
-                continue;
-            }
             String title = describe(vo);
             //lombok 对 auth_row/auth_column 生成的是 getAuth_row()/getAuth_column()
-            String key = vf.getPath() + "|" + vo.getAuth_row() + "|" + vo.getAuth_column() + "|" + title;
+            //去重键用归一化路径，file 解析不到时也能正常工作
+            String key = path + "|" + vo.getAuth_row() + "|" + vo.getAuth_column() + "|" + title;
             if (!seen.add(key)) {
                 continue;
             }
-            targets.add(new NcTargetChooser.Target(vf, vo.getAuth_row(), vo.getAuth_column(), title, vf.getPath()));
+            //和 UPM 的 toTargets 对齐：即使 VFS 纯读解析不到 file 也保留目标，
+            //交给 NcTargetChooser 在后台线程刷新 VFS 后解析打开，避免 home/jar 里的鉴权配置被静默丢弃。
+            String targetPath = vf == null ? path : vf.getPath();
+            String detail = sourceLabel(vo) + " " + targetPath;
+            targets.add(new NcTargetChooser.Target(vf, targetPath, vo.getAuth_row(), vo.getAuth_column(),
+                    vf == null ? targetPath : title, detail));
         }
 
         if (targets.isEmpty()) {

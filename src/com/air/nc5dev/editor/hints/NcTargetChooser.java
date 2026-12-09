@@ -210,10 +210,13 @@ public final class NcTargetChooser {
         }
 
         // 3. jar 内配置：xx.jar/yyconfig/... → jar://xx.jar!/yyconfig/...
-        if (path.toLowerCase(Locale.ROOT).contains(".jar")) {
+        String jarPath = path.replace('\\', '/');
+        int separator = jarPath.toLowerCase(Locale.ROOT).indexOf(".jar/");
+        if (separator >= 0) {
             try {
-                String url = "jar://" + path.replace("\\", "/").replace(".jar/", ".jar!/");
-                VirtualFile vf = VirtualFileManager.getInstance().findFileByUrl(url);
+                VirtualFile jar = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(new File(jarPath.substring(0, separator + 4)));
+                VirtualFile root = jar == null ? null : com.intellij.openapi.vfs.JarFileSystem.getInstance().getJarRootForLocalFile(jar);
+                VirtualFile vf = root == null ? null : root.findFileByRelativePath(jarPath.substring(separator + 5));
                 if (vf != null && vf.isValid()) {
                     return vf;
                 }

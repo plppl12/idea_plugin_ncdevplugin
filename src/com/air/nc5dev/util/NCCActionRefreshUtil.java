@@ -5,10 +5,13 @@ import cn.hutool.core.util.StrUtil;
 import com.air.nc5dev.nccrequstsearch.RequestMappingItemProvider;
 import com.air.nc5dev.ui.actionurlsearch.ActionResultListTable;
 import com.air.nc5dev.util.idea.ProjectUtil;
+import com.air.nc5dev.util.idea.LogUtil;
 import com.air.nc5dev.vo.NCCActionInfoVO;
 import com.intellij.openapi.module.Module;
 import com.intellij.openapi.module.ModuleManager;
 import com.intellij.openapi.project.Project;
+import com.intellij.openapi.roots.ModuleRootManager;
+import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.openapi.roots.impl.libraries.LibraryEx;
 import com.intellij.openapi.roots.libraries.LibraryTable;
 import com.intellij.openapi.roots.libraries.LibraryTablesRegistrar;
@@ -23,7 +26,6 @@ import com.intellij.psi.impl.java.stubs.index.JavaAnnotationIndex;
 import com.intellij.psi.impl.java.stubs.index.JavaSuperClassNameOccurenceIndex;
 import com.intellij.psi.search.GlobalSearchScope;
 import com.intellij.psi.search.ProjectAndLibrariesScope;
-import org.apache.commons.lang3.StringUtils;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 import org.w3c.dom.Node;
@@ -36,7 +38,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
-import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.LinkedList;
 import java.util.List;
@@ -46,7 +47,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
 import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 /**
  * <br>
@@ -75,23 +75,29 @@ public class NCCActionRefreshUtil {
             return;
         }
 
-        //重新扫描前先清掉本项目「按类名 / 按原始 action 名」的索引，避免上一次的旧数据（比如 xml 已删）残留；其他项目的数据不动
+        //重新扫描前先清掉本项目「按类名 / 按原始 action 名」的索引，避免上一次的旧数据（比如 xml 已删）残留；其他项目的数据不动。
+        //但 initScan 是先 loadNCHome 再 reloadProjectAction，HOME 来源的 VO 不能跟着工程旧数据一起清掉，先留一份再写回。
         String projectKey = RequestMappingItemProvider.getKey(project);
+        Map<String, List<NCCActionInfoVO>> retainedClass = retainHomeEntries(
+                RequestMappingItemProvider.ALL_ACTIONS_BY_CLASS, projectKey);
+        Map<String, List<NCCActionInfoVO>> retainedAction = retainHomeEntries(
+                RequestMappingItemProvider.ALL_ACTIONS_BY_ACTION_NAME, projectKey);
         if (projectKey != null) {
             RequestMappingItemProvider.ALL_ACTIONS_BY_CLASS.remove(projectKey);
             RequestMappingItemProvider.ALL_ACTIONS_BY_ACTION_NAME.remove(projectKey);
         }
 
+        var configRoots = new java.util.LinkedHashSet<File>();
+        for (Module module : modules) {
+            for (File client : com.intellij.openapi.application.ReadAction.compute(() -> clientRoots(module))) {
+                configRoots.add(new File(client, "yyconfig"));
+            }
+        }
+        for (File yyconfig : configRoots) {
+            loadDir4yyconfig(project, yyconfig, NCCActionInfoVO.FROM_SRC);
+        }
         for (Module module : modules) {
             File moduleDir = new File(module.getModuleFilePath()).getParentFile();
-            File src = new File(moduleDir, "src");
-            File client = new File(src, "client");
-            File yyconfig = new File(client, "yyconfig");
-            if (client.isDirectory()) {
-                //yyconfig/modules/
-                loadDir4yyconfig(project, yyconfig, NCCActionInfoVO.FROM_SRC);
-            }
-
             File metainf = new File(moduleDir, "META-INF");
             if (metainf.isDirectory()) {
                 loadDir4upm(project, metainf, NCCActionInfoVO.FROM_SRC);
@@ -100,6 +106,78 @@ public class NCCActionRefreshUtil {
             loadServletNoUpm4Src(project, module);
             loadSpringmvc4Src(project, module);
             loadJaxrs4Src(project, module);
+        }
+
+        //工程 VO 扫完后再把 HOME VO 写回，保证同一个类/action 名能同时看到 NCHOME 和工程两个来源
+        restoreHomeEntries(RequestMappingItemProvider.ALL_ACTIONS_BY_CLASS, projectKey, retainedClass);
+        restoreHomeEntries(RequestMappingItemProvider.ALL_ACTIONS_BY_ACTION_NAME, projectKey, retainedAction);
+    }
+
+    /**
+     * 清空索引前，把指定项目下来自 NCHOME 的 VO 按原索引 key 拷出来。 <br>
+     * 索引里的 list 是 {@link Collections#synchronizedList(List)}，遍历必须加锁，且要 new 新 list，
+     * 否则原 map 被 remove 后这些条目就丢了。
+     *
+     * @param root       按类名或按 action 名的索引
+     * @param projectKey 项目 key，见 {@link RequestMappingItemProvider#getKey(Project)}
+     * @return key → HOME 来源 VO 列表（永不返回 null）
+     */
+    static Map<String, List<NCCActionInfoVO>> retainHomeEntries(
+            Map<String, Map<String, List<NCCActionInfoVO>>> root, String projectKey) {
+        Map<String, List<NCCActionInfoVO>> retained = new HashMap<>();
+        if (root == null || StringUtil.isBlank(projectKey)) {
+            return retained;
+        }
+
+        Map<String, List<NCCActionInfoVO>> byKey = root.get(projectKey);
+        if (byKey == null) {
+            return retained;
+        }
+
+        for (Map.Entry<String, List<NCCActionInfoVO>> entry : byKey.entrySet()) {
+            List<NCCActionInfoVO> list = entry.getValue();
+            if (list == null) {
+                continue;
+            }
+
+            List<NCCActionInfoVO> homeVos = new ArrayList<>();
+            synchronized (list) {
+                for (NCCActionInfoVO vo : list) {
+                    if (vo != null && vo.getFrom() == NCCActionInfoVO.FROM_HOME) {
+                        homeVos.add(vo);
+                    }
+                }
+            }
+            if (!homeVos.isEmpty()) {
+                retained.put(entry.getKey(), homeVos);
+            }
+        }
+        return retained;
+    }
+
+    /**
+     * 把先前留下的 HOME VO 重新写回索引，复用和正常扫描一致的去重逻辑，避免和刚扫出来的工程 VO 重复。
+     *
+     * @param root       按类名或按 action 名的索引
+     * @param projectKey 项目 key
+     * @param retained   {@link #retainHomeEntries(Map, String)} 的结果
+     */
+    static void restoreHomeEntries(Map<String, Map<String, List<NCCActionInfoVO>>> root,
+                                   String projectKey,
+                                   Map<String, List<NCCActionInfoVO>> retained) {
+        if (root == null || StringUtil.isBlank(projectKey)
+                || retained == null || retained.isEmpty()) {
+            return;
+        }
+
+        for (Map.Entry<String, List<NCCActionInfoVO>> entry : retained.entrySet()) {
+            List<NCCActionInfoVO> homeVos = entry.getValue();
+            if (homeVos == null) {
+                continue;
+            }
+            for (NCCActionInfoVO vo : homeVos) {
+                indexInto(root, projectKey, entry.getKey(), vo);
+            }
         }
     }
 
@@ -206,171 +284,151 @@ public class NCCActionRefreshUtil {
         }
     }
 
-    public static void loadDir4yyconfig(Project project, File yyconfig, int from) {
-        File yyconfigModules = new File(yyconfig, "modules");
-        if (!yyconfigModules.isDirectory()) {
-            return;
+    public static List<File> clientRoots(Module module) {
+        var roots = new java.util.LinkedHashSet<File>();
+        var moduleRoot = new File(module.getModuleFilePath()).getParentFile();
+        addClientRoots(roots, moduleRoot);
+        var manager = ModuleRootManager.getInstance(module);
+        for (VirtualFile root : manager.getContentRoots()) {
+            addClientRoots(roots, new File(root.getPath()));
         }
-
-        //yyconfig/modules/pu/
-        File[] m1s = yyconfigModules.listFiles();
-        if (CollUtil.isEmpty(m1s)) {
-            return;
-        }
-
-        for (File m1 : m1s) {
-            //yyconfig/modules/pu/poorder/
-            File[] m2s = m1.listFiles();
-            if (CollUtil.isEmpty(m2s)) {
-                continue;
-            }
-
-            for (File m2 : m2s) {
-                //yyconfig/modules/pu/poorder/config/
-                loadYyconfigmodulesDir(project, m1, m2, from);
-            }
-        }
-    }
-
-    /**
-     * 分析 yyconfig/modules/pu/poorder/config/   <br>
-     * 下的 action 和 authorize  <br>
-     *
-     * @param project
-     * @param configParentDir
-     */
-    public static void loadYyconfigmodulesDir(Project project, File dir, File configParentDir, int from) {
-        loadConfigDir(dir, configParentDir, project, from);
-    }
-
-    /**
-     * 分析 比如: src/client/yyconfig/modules/pu/order/config 文件夹 <br>
-     *
-     * @param dir
-     * @param configDir
-     * @param project
-     */
-    public static void loadConfigDir(File dir, File configDir, Project project, int from) {
-        File config = new File(configDir, "config");
-        if (!config.isDirectory()) {
-            return;
-        }
-
-        File action = new File(config, "action");
-        if (!action.isDirectory()) {
-            return;
-        }
-
-        File authorize = new File(config, "authorize");
-
-        load(action, authorize, dir, configDir, project, from);
-    }
-
-    private static void load(File action, File authorize, File dir, File configDir, Project project, int from) {
-        File[] actionFiles = action.listFiles();
-        if (CollUtil.isEmpty(actionFiles)) {
-            return;
-        }
-
-        List<File> actionXmls = Stream.of(actionFiles)
-                .filter(f -> StringUtils.endsWithIgnoreCase(f.getName(), ".xml"))
-                .collect(Collectors.toList());
-
-        if (CollUtil.isEmpty(actionXmls)) {
-            return;
-        }
-
-        File[] authorizeFiles = new File[0];
-        if (authorize != null) {
-            File[] afs = authorize.listFiles();
-            if (CollUtil.isNotEmpty(afs)) {
-                authorizeFiles = afs;
-            }
-        }
-        List<File> authorizeXmls = Stream.of(authorizeFiles)
-                .filter(f -> StringUtils.endsWithIgnoreCase(f.getName(), ".xml"))
-                .collect(Collectors.toList());
-
-        Map<String, String> action2AppcodeMap = new HashMap<>(100);
-        Map<String, String> action2AuthXmlPathMap = new HashMap<>(100);
-        //鉴权 xml 的行内容留着，后面用来算 action 在鉴权 xml 里的行/列（0-based）
-        Map<String, List<String>> action2AuthLinesMap = new HashMap<>(100);
-        for (File authorizeXml : authorizeXmls) {
-            try {
-                List<String> authLines = FileUtil.readUtf8Lines(authorizeXml);
-                Document document = XmlUtil.xmlFile2Document2(authorizeXml);
-                Element rootElement = XmlUtil.getRootElement(document);
-                NodeList authorizeNode = rootElement.getElementsByTagName("authorize");
-                if (authorizeNode == null || authorizeNode.getLength() < 1) {
-                    continue;
+        for (VirtualFile root : manager.getSourceRoots()) {
+            File folder = new File(root.getPath());
+            for (File parent = folder; parent != null; parent = parent.getParentFile()) {
+                if ("client".equalsIgnoreCase(parent.getName())) {
+                    roots.add(parent);
+                    roots.add(folder);
+                    break;
                 }
-                Node authorizeNode1 = authorizeNode.item(0);
-                String appcode = XmlUtil.elementText((Element) authorizeNode1, "appcode");
-                Element actions = XmlUtil.getElement((Element) authorizeNode1, "actions");
+            }
+        }
+        return new ArrayList<>(roots);
+    }
+
+    private static void addClientRoots(java.util.Set<File> roots, File root) {
+        roots.add(new File(root, "src/client"));
+        roots.add(new File(root, "client"));
+    }
+
+    public static void loadDir4yyconfig(Project project, File yyconfig, int from) {
+        scanConfigFiles(project, new File(yyconfig, "modules"), from);
+    }
+
+    private static boolean isConfigXml(String path) {
+        String normalized = path.replace('\\', '/').toLowerCase(Locale.ROOT);
+        return normalized.endsWith(".xml") && normalized.matches(".*(?:^|/)yyconfig/modules/.*/config/(?:actions?|authorizes?)/[^/]+");
+    }
+
+    private static boolean isAuthorization(String path) {
+        String normalized = path.replace('\\', '/').toLowerCase(Locale.ROOT);
+        return normalized.contains("/config/authorize/") || normalized.contains("/config/authorizes/");
+    }
+
+    private static void scanConfigFiles(Project project, File root, int from) {
+        if (!root.isDirectory()) {
+            return;
+        }
+        List<NCCActionInfoVO> records = new ArrayList<>();
+        try (var files = java.nio.file.Files.walk(root.toPath())) {
+            files.filter(java.nio.file.Files::isRegularFile)
+                    .filter(path -> isConfigXml(path.toString()))
+                    .forEach(path -> {
+                        try {
+                            readConfig(project, path.toString(), java.nio.file.Files.readAllBytes(path), from, records);
+                        } catch (Exception error) {
+                            LogUtil.infoAndHide("读取 Action 配置失败：" + path + " " + error.getMessage());
+                        }
+                    });
+        } catch (java.io.IOException error) {
+            LogUtil.infoAndHide("扫描 Action 配置失败：" + root + " " + error.getMessage());
+        }
+        cacheConfigs(project, records);
+    }
+
+    private static void readConfig(Project project, String path, byte[] bytes, int from, List<NCCActionInfoVO> records)
+            throws Exception {
+        Document document = XmlUtil.xmlFile2Document2(new ByteArrayInputStream(bytes));
+        Element root = XmlUtil.getRootElement(document);
+        if (root == null) {
+            return;
+        }
+        List<String> lines = IoUtil.readUtf8Lines(new ByteArrayInputStream(bytes), new ArrayList<>());
+        String source = String.join("\n", lines);
+        Map<String, Integer> offsets = new HashMap<>();
+        if (isAuthorization(path)) {
+            NodeList authorizations = root.getElementsByTagName("authorize");
+            for (int index = 0; index < authorizations.getLength(); index++) {
+                Element authorization = (Element) authorizations.item(index);
+                Element actions = XmlUtil.getElement(authorization, "actions");
                 if (actions == null) {
                     continue;
                 }
-                NodeList actionNodeList = actions.getElementsByTagName("action");
-                if (actionNodeList == null) {
-                    continue;
-                }
-                for (int i = 0; i < actionNodeList.getLength(); i++) {
-                    String textContent = actionNodeList.item(i).getTextContent();
-                    if (StringUtil.isBlank(textContent)) {
+                NodeList names = actions.getElementsByTagName("action");
+                for (int item = 0; item < names.getLength(); item++) {
+                    String name = names.item(item).getTextContent().trim();
+                    if (name.isEmpty()) {
                         continue;
                     }
-
-                    action2AppcodeMap.put(textContent, appcode);
-                    action2AuthXmlPathMap.put(textContent, authorizeXml.getPath());
-                    action2AuthLinesMap.put(textContent, authLines);
-                }
-            } catch (Exception e) {
-                e.printStackTrace();
-            }
-        }
-
-        List<NCCActionInfoVO> vos = new ArrayList<>(100);
-        for (File actionXml : actionXmls) {
-            try {
-                Document document = XmlUtil.xmlFile2Document2(actionXml);
-                Element rootElement = XmlUtil.getRootElement(document);
-                NodeList actionList = rootElement.getElementsByTagName("action");
-                if (actionList == null) {
-                    continue;
-                }
-
-                for (int i = 0; i < actionList.getLength(); i++) {
-                    Node item = actionList.item(i);
-                    NCCActionInfoVO vo = XmlUtil.xmlToBean(item, NCCActionInfoVO.class);
-                    if (StringUtil.isBlank(vo.getClazz())
-                            || StringUtil.isBlank(vo.getName())) {
-                        continue;
-                    }
-                    vo.setAppcode(action2AppcodeMap.get(vo.getName()));
-                    vo.setAuthPath(action2AuthXmlPathMap.get(vo.getName()));
-                    //这里的 vo.getName() 还是原始 action 全名，和鉴权 xml 里的 <action> 文本一致
-                    matchAuthRowColumn(action2AuthLinesMap.get(vo.getName()), vo.getName(), vo);
-                    vo.setXmlPath(actionXml.getPath());
-                    vo.setProject(project != null ? project.getBasePath() : null);
-                    vo.setType(NCCActionInfoVO.TYPE_ACTION);
+                    NCCActionInfoVO vo = NCCActionInfoVO.builder().build();
+                    vo.setProject(project.getBasePath());
                     vo.setFrom(from);
-                    vo.setClazz(StrUtil.trim(vo.getClazz()));
-                    //name 即将改写成 URL，先留一份原始点分 action 名给鉴权 xml 侧反查
-                    vo.setActionName(vo.getName());
-                    vo.setName(ProjectNCConfigUtil.getNCClientIP() + ":" + StringUtil.get(ProjectNCConfigUtil.getNCClientPort(), "80") +
-                            "/nccloud/" + vo.getName().replace('.', '/') + ".do");
-
-                    List<String> lines = FileUtil.readUtf8Lines(actionXml);
-                    matchRowColumn(lines, vo);
-
-                    vos.add(vo);
+                    vo.setType(NCCActionInfoVO.TYPE_ACTION);
+                    vo.setName(name);
+                    vo.setActionName(name);
+                    vo.setAppcode(XmlUtil.elementText(authorization, "appcode"));
+                    vo.setAuthPath(path);
+                    int[] location = findLocation(source, "action", name, offsets);
+                    vo.setAuth_row(location[0]);
+                    vo.setAuth_column(location[1]);
+                    records.add(vo);
                 }
-            } catch (Exception e) {
-                e.printStackTrace();
+            }
+            return;
+        }
+        NodeList actions = root.getElementsByTagName("action");
+        for (int index = 0; index < actions.getLength(); index++) {
+            NCCActionInfoVO vo = XmlUtil.xmlToBean(actions.item(index), NCCActionInfoVO.class);
+            if (StringUtil.isBlank(vo.getName()) || StringUtil.isBlank(vo.getClazz())) {
+                continue;
+            }
+            String name = vo.getName().trim();
+            vo.setActionName(name);
+            vo.setName(ProjectNCConfigUtil.getNCClientIP(project) + ":" + StringUtil.get(ProjectNCConfigUtil.getNCClientPort(project), "80")
+                    + "/nccloud/" + name.replace('.', '/') + ".do");
+            vo.setClazz(vo.getClazz().trim());
+            vo.setProject(project.getBasePath());
+            vo.setType(NCCActionInfoVO.TYPE_ACTION);
+            vo.setFrom(from);
+            vo.setXmlPath(path);
+            int[] location = findLocation(source, "name", name, offsets);
+            vo.setRow(location[0]);
+            vo.setColumn(location[1]);
+            records.add(vo);
+        }
+    }
+
+    private static void cacheConfigs(Project project, List<NCCActionInfoVO> records) {
+        String key = RequestMappingItemProvider.getKey(project);
+        Map<String, NCCActionInfoVO> firstAuthorization = new HashMap<>();
+        List<NCCActionInfoVO> registrations = new ArrayList<>();
+        for (NCCActionInfoVO vo : records) {
+            if (StringUtil.isBlank(vo.getXmlPath())) {
+                indexByActionName(key, vo);
+                firstAuthorization.putIfAbsent(vo.getActionName(), vo);
+            } else {
+                registrations.add(vo);
             }
         }
-        set2Cache(project, vos);
-
+        for (NCCActionInfoVO vo : registrations) {
+            NCCActionInfoVO auth = firstAuthorization.get(vo.getActionName());
+            if (auth != null) {
+                vo.setAuthPath(auth.getAuthPath());
+                vo.setAppcode(auth.getAppcode());
+                vo.setAuth_row(auth.getAuth_row());
+                vo.setAuth_column(auth.getAuth_column());
+            }
+        }
+        set2Cache(project, registrations);
     }
 
     private static void set2Cache(Project project, List<NCCActionInfoVO> vos) {
@@ -419,23 +477,8 @@ public class NCCActionRefreshUtil {
         if (StringUtil.isBlank(key) || vo == null || StringUtil.isBlank(vo.getClazz())) {
             return;
         }
-
-        List<NCCActionInfoVO> list = RequestMappingItemProvider.ALL_ACTIONS_BY_CLASS
-                .computeIfAbsent(key, k -> new ConcurrentHashMap<>())
-                .computeIfAbsent(vo.getClazz().trim().toLowerCase(Locale.ROOT)
-                        , k -> Collections.synchronizedList(new ArrayList<>()));
-
-        //同一个 类+url+xml+type 不重复加，防止多次 build 累积
-        synchronized (list) {
-            for (NCCActionInfoVO it : list) {
-                if (it.getType() == vo.getType()
-                        && StringUtil.get(it.getName()).equals(StringUtil.get(vo.getName()))
-                        && StringUtil.get(it.getXmlPath()).equals(StringUtil.get(vo.getXmlPath()))) {
-                    return;
-                }
-            }
-            list.add(vo);
-        }
+        indexInto(RequestMappingItemProvider.ALL_ACTIONS_BY_CLASS, key,
+                vo.getClazz().trim().toLowerCase(Locale.ROOT), vo);
     }
 
     /**
@@ -449,18 +492,40 @@ public class NCCActionRefreshUtil {
         if (StringUtil.isBlank(key) || vo == null || StringUtil.isBlank(vo.getActionName())) {
             return;
         }
+        indexInto(RequestMappingItemProvider.ALL_ACTIONS_BY_ACTION_NAME, key,
+                vo.getActionName().trim().toLowerCase(Locale.ROOT), vo);
+    }
 
-        List<NCCActionInfoVO> list = RequestMappingItemProvider.ALL_ACTIONS_BY_ACTION_NAME
-                .computeIfAbsent(key, k -> new ConcurrentHashMap<>())
-                .computeIfAbsent(vo.getActionName().trim().toLowerCase(Locale.ROOT)
-                        , k -> Collections.synchronizedList(new ArrayList<>()));
+    /**
+     * 索引写入的统一实现：正常扫描（{@link #indexByClass(String, NCCActionInfoVO)} /
+     * {@link #indexByActionName(String, NCCActionInfoVO)}）和 HOME VO 回填都走这里，去重规则只有一份。 <br>
+     * 同一个 type+url+xmlPath 不重复加，防止多次 build 或回填时累积。
+     *
+     * @param root     目标索引
+     * @param key      项目 key
+     * @param indexKey 类名或原始 action 名（已小写）
+     * @param vo       要写入的 action 信息
+     */
+    private static void indexInto(Map<String, Map<String, List<NCCActionInfoVO>>> root,
+                                  String key, String indexKey, NCCActionInfoVO vo) {
+        if (root == null || StringUtil.isBlank(key) || StringUtil.isBlank(indexKey) || vo == null) {
+            return;
+        }
 
-        //同一个 action 名+url+xml+type 不重复加，防止多次 build 累积
+        List<NCCActionInfoVO> list = root.computeIfAbsent(key, k -> new ConcurrentHashMap<>())
+                .computeIfAbsent(indexKey, k -> Collections.synchronizedList(new ArrayList<>()));
+
         synchronized (list) {
             for (NCCActionInfoVO it : list) {
-                if (it.getType() == vo.getType()
+                if (it != null
+                        && it.getType() == vo.getType()
                         && StringUtil.get(it.getName()).equals(StringUtil.get(vo.getName()))
-                        && StringUtil.get(it.getXmlPath()).equals(StringUtil.get(vo.getXmlPath()))) {
+                        && StringUtil.get(it.getXmlPath()).equals(StringUtil.get(vo.getXmlPath()))
+                        && it.getRow() == vo.getRow()
+                        && (StringUtil.isNotBlank(vo.getXmlPath())
+                            || (StringUtil.get(it.getAuthPath()).equals(StringUtil.get(vo.getAuthPath()))
+                                && it.getAuth_row() == vo.getAuth_row()
+                                && StringUtil.get(it.getAppcode()).equals(StringUtil.get(vo.getAppcode()))))) {
                     return;
                 }
             }
@@ -476,7 +541,7 @@ public class NCCActionRefreshUtil {
     public static void loadNCHome(Project project) {
         ProjectUtil.setProject(project);
         ProjectNCConfigUtil.initConfigFile(project);
-        File ncHome = ProjectNCConfigUtil.getNCHome();
+        File ncHome = ProjectNCConfigUtil.getNCHome(project);
         if (ncHome == null) {
             return;
         }
@@ -499,20 +564,18 @@ public class NCCActionRefreshUtil {
 
         //读取lib jar
         File lib = new File(webinf, "lib");
-        if (lib.isDirectory() && lib.listFiles().length > 0) {
-            for (File file : lib.listFiles()) {
+        File[] libraryFiles = lib.listFiles();
+        if (libraryFiles != null) {
+            Arrays.sort(libraryFiles);
+            for (File file : libraryFiles) {
                 if (file.isFile() && file.getName().toLowerCase().endsWith(".jar")) {
                     loadYyconfigmodulesDir4Jar(project, file);
                 }
             }
         }
 
-        //最后载入 yyconfigDir ，优先级比lib里的jar高
-        File yyconfigDir = new File(webinf, "extend" + File.separatorChar + "yyconfig");
-
-        if (yyconfigDir.isDirectory()) {
-            loadDir4yyconfig(project, yyconfigDir, NCCActionInfoVO.FROM_HOME);
-        }
+        scanConfigFiles(project, webinf, NCCActionInfoVO.FROM_HOME);
+        loadDir4yyconfig(project, new File(nccloud, "yyconfig"), NCCActionInfoVO.FROM_HOME);
 
         //载入UPM
         File modules = new File(ncHome, "modules");
@@ -950,129 +1013,24 @@ public class NCCActionRefreshUtil {
      * @param file
      */
     public static void loadYyconfigmodulesDir4Jar(Project project, File jar) {
-        JarFile jf = null;
-        try {
-            jf = new JarFile(jar);
-            Enumeration<JarEntry> es = jf.entries();
-            if (es == null) {
-                return;
-            }
-
-            Map<JarEntry, InputStream> actions = new HashMap<>(100);
-            Map<InputStream, JarEntry> input2JarEntityMap = new HashMap<>(100);
-            while (es.hasMoreElements()) {
-                JarEntry e = es.nextElement();
-                String name = e.getName().toLowerCase();
-                if (StringUtil.startsWith(name, "yyconfig/modules/") && StringUtil.endsWith(name, ".xml")) {
-                    if (StringUtil.contains(name, "/action/")) {
-                        actions.put(e, jf.getInputStream(e));
-                    } else if (StringUtil.contains(name, "/authorize/")) {
-                        input2JarEntityMap.put(jf.getInputStream(e), e);
+        List<NCCActionInfoVO> records = new ArrayList<>();
+        try (JarFile archive = new JarFile(jar)) {
+            var entries = archive.entries();
+            while (entries.hasMoreElements()) {
+                JarEntry entry = entries.nextElement();
+                if (!entry.isDirectory() && isConfigXml(entry.getName())) {
+                    try (InputStream input = archive.getInputStream(entry)) {
+                        readConfig(project, jar.getPath() + File.separator + entry.getName(),
+                                IoUtil.readBytes(input), NCCActionInfoVO.FROM_HOME, records);
+                    } catch (Exception error) {
+                        LogUtil.infoAndHide("读取 JAR Action 配置失败：" + entry.getName() + " " + error.getMessage());
                     }
                 }
             }
-
-            if (CollUtil.isEmpty(actions)) {
-                return;
-            }
-
-            Map<String, String> action2AppcodeMap = new HashMap<>(100);
-            Map<String, String> action2AuthXmlPathMap = new HashMap<>(100);
-            //鉴权 xml 的行内容留着，后面用来算 action 在鉴权 xml 里的行/列（0-based）
-            Map<String, List<String>> action2AuthLinesMap = new HashMap<>(100);
-            for (InputStream authorizeXml : input2JarEntityMap.keySet()) {
-                try {
-                    //InputStream 被 DOM 消费过，先读成 byte[]，再分别喂给 DOM 和行读取
-                    byte[] authBytes = IoUtil.readBytes(authorizeXml);
-                    List<String> authLines = IoUtil.readUtf8Lines(new ByteArrayInputStream(authBytes), new ArrayList<>());
-                    Document document = XmlUtil.xmlFile2Document2(new ByteArrayInputStream(authBytes));
-                    Element rootElement = XmlUtil.getRootElement(document);
-                    if (rootElement == null) {
-                        continue;
-                    }
-                    NodeList authorizeNode = rootElement.getElementsByTagName("authorize");
-                    if (authorizeNode == null || authorizeNode.getLength() < 1) {
-                        continue;
-                    }
-                    Node authorizeNode1 = authorizeNode.item(0);
-                    String appcode = XmlUtil.elementText((Element) authorizeNode1, "appcode");
-                    Element actionsElement = XmlUtil.getElement((Element) authorizeNode1, "actions");
-                    if (actionsElement == null) {
-                        continue;
-                    }
-                    NodeList actionNodeList = actionsElement.getElementsByTagName("action");
-                    if (actionNodeList == null) {
-                        continue;
-                    }
-                    for (int i = 0; i < actionNodeList.getLength(); i++) {
-                        String textContent = actionNodeList.item(i).getTextContent();
-                        if (StringUtil.isBlank(textContent)) {
-                            continue;
-                        }
-
-                        action2AppcodeMap.put(textContent, appcode);
-                        action2AuthXmlPathMap.put(textContent, jar.getPath()
-                                + File.separatorChar
-                                + input2JarEntityMap.get(authorizeXml).getName());
-                        action2AuthLinesMap.put(textContent, authLines);
-                    }
-                } catch (Exception e) {
-                    e.printStackTrace();
-                }
-            }
-
-            List<NCCActionInfoVO> vos = new ArrayList<>(100);
-            actions.forEach((jarEntity, input) -> {
-                try {
-                    byte[] bytes = IoUtil.readBytes(input);
-
-                    List<String> lines = IoUtil.readUtf8Lines(new ByteArrayInputStream(bytes), new ArrayList<>());
-
-                    Document document = XmlUtil.xmlFile2Document2(new ByteArrayInputStream(
-                            //  lines.stream().collect(Collectors.joining("")).getBytes(StandardCharsets.UTF_8)
-                            bytes
-                    ));
-                    Element rootElement = XmlUtil.getRootElement(document);
-                    NodeList actionList = rootElement.getElementsByTagName("action");
-                    if (actionList == null) {
-                        return;
-                    }
-
-                    for (int i = 0; i < actionList.getLength(); i++) {
-                        Node item = actionList.item(i);
-                        NCCActionInfoVO vo = XmlUtil.xmlToBean(item, NCCActionInfoVO.class);
-                        if (StringUtil.isBlank(vo.getClazz())
-                                || StringUtil.isBlank(vo.getName())) {
-                            continue;
-                        }
-                        vo.setAppcode(action2AppcodeMap.get(vo.getName()));
-                        vo.setAuthPath(action2AuthXmlPathMap.get(vo.getName()));
-                        //这里的 vo.getName() 还是原始 action 全名，和鉴权 xml 里的 <action> 文本一致
-                        matchAuthRowColumn(action2AuthLinesMap.get(vo.getName()), vo.getName(), vo);
-                        vo.setXmlPath(jar.getPath() + File.separatorChar + jarEntity.getName());
-                        vo.setProject((project != null ? project.getBasePath() : null));
-                        //name 即将改写成 URL，先留一份原始点分 action 名给鉴权 xml 侧反查
-                        vo.setActionName(vo.getName());
-                        vo.setName(ProjectNCConfigUtil.getNCClientIP() + ":"
-                                + StringUtil.get(ProjectNCConfigUtil.getNCClientPort(), "80")
-                                + "/nccloud/" + vo.getName().replace('.', '/') + ".do");
-
-                        matchRowColumn(lines, vo);
-
-                        vos.add(vo);
-                    }
-                } catch (Exception e) {
-                    e.printStackTrace();
-                }
-            });
-
-            //注册到缓存里
-            set2Cache(project, vos);
-        } catch (Exception e) {
-            e.printStackTrace();
-        } finally {
-            IoUtil.close(jf);
+        } catch (java.io.IOException error) {
+            LogUtil.infoAndHide("读取 Action JAR 失败：" + jar + " " + error.getMessage());
         }
+        cacheConfigs(project, records);
     }
 
     private static void matchRowColumn(List<String> lines, NCCActionInfoVO vo) {
@@ -1085,31 +1043,20 @@ public class NCCActionRefreshUtil {
         }
     }
 
-    /**
-     * 在鉴权 xml 里找 action 全限定名第一次出现的行/列（0-based，和 matchRowColumn 一致）。 <br>
-     * actionName 用鉴权 xml 里 &lt;action&gt; 的文本（可能有空白，匹配时 trim），找不到时保持 VO 默认的 0。
-     *
-     * @param lines      鉴权 xml 的所有行
-     * @param actionName action 全限定名
-     * @param vo         要写回行列信息的 action
-     */
-    private static void matchAuthRowColumn(List<String> lines, String actionName, NCCActionInfoVO vo) {
-        if (CollUtil.isEmpty(lines) || StringUtil.isBlank(actionName) || vo == null) {
-            return;
+    private static int[] findLocation(String text, String tag, String name, Map<String, Integer> offsets) {
+        var expression = java.util.regex.Pattern.compile("<" + tag + "\\b[^>]*>\\s*("
+                + java.util.regex.Pattern.quote(name) + ")\\s*</" + tag + "\\s*>");
+        var matcher = expression.matcher(text);
+        if (!matcher.find(offsets.getOrDefault(name, 0))) {
+            return new int[]{0, 0};
         }
-
-        String name = actionName.trim();
-        for (int x = 0; x < lines.size(); x++) {
-            String line = lines.get(x);
-            int column = line.indexOf(name);
-            if (column >= 0) {
-                //字段名是 auth_row/auth_column，lombok 生成的也是 setAuth_row/setAuth_column
-                vo.setAuth_row(x);
-                vo.setAuth_column(column);
-                return;
-            }
+        offsets.put(name, matcher.end());
+        int line = 0;
+        int start = -1;
+        for (int next = text.indexOf('\n'); next >= 0 && next < matcher.start(1); next = text.indexOf('\n', next + 1)) {
+            line++;
+            start = next;
         }
+        return new int[]{line, matcher.start(1) - start - 1};
     }
-
-
 }

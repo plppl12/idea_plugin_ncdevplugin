@@ -4,6 +4,8 @@ import cn.hutool.core.date.LocalDateTimeUtil;
 import cn.hutool.core.util.ReflectUtil;
 import cn.hutool.core.util.StrUtil;
 import com.air.nc5dev.nccrequstsearch.RequestMappingItemProvider;
+import com.air.nc5dev.editor.hints.NcActionAuthInlayProvider;
+import com.air.nc5dev.editor.hints.NcActionJavaTargets;
 import com.air.nc5dev.ui.SearchTableFieldDialog;
 import com.air.nc5dev.util.CollUtil;
 import com.air.nc5dev.util.IdeaProjectGenerateUtil;
@@ -149,6 +151,11 @@ public class ActionResultListTable extends AutoFitJBTable {
             return;
         }
 
+        if (isRegisteredAction(re)) {
+            NcActionAuthInlayProvider.openRegistration(getNccActionURLSearchUI().getProject(), re.getActionName());
+            return;
+        }
+
         // 直接 打开 文件 编辑
         final FileEditorManager fileEditorManager = FileEditorManager.getInstance(
                 getNccActionURLSearchUI().getProject());
@@ -181,8 +188,17 @@ public class ActionResultListTable extends AutoFitJBTable {
         }
     }
 
-    public void openAuthXml(ActionResultDTO vo) {
-        ActionResultDTO re = vo;
+    private static boolean isRegisteredAction(ActionResultDTO row) {
+        return row != null && row.getType() == NCCActionInfoVO.TYPE_ACTION && StringUtil.isNotBlank(row.getActionName());
+    }
+
+    public void openAuthXml(ActionResultDTO re) {
+        if (isRegisteredAction(re)) {
+            Project project = getNccActionURLSearchUI().getProject();
+            NcActionAuthInlayProvider.openAuthOrChoose(project,
+                    NcActionAuthInlayProvider.findAuthVos(project, re.getActionName()));
+            return;
+        }
         if (re == null || StringUtil.isBlank(re.getAuthPath())) {
             return;
         }
@@ -210,7 +226,7 @@ public class ActionResultListTable extends AutoFitJBTable {
                 List<String> lines = cn.hutool.core.io.IoUtil.readUtf8Lines(in,
                         new ArrayList<>());
                 IoUtil.close(in);
-                matchAutlRowColumn(lines, vo);
+                matchAutlRowColumn(lines, re);
             } catch (Throwable e) {
                 e.printStackTrace();
             }
@@ -333,7 +349,8 @@ public class ActionResultListTable extends AutoFitJBTable {
 
                 JMenuItem openAuthXml = new JMenuItem("打开鉴权XML");
                 popup.add(openAuthXml);
-                openAuthXml.setEnabled(vo != null && StringUtil.isNotBlank(vo.getAuthPath()));
+                openAuthXml.setEnabled(vo != null && (StringUtil.isNotBlank(vo.getAuthPath()) || (isRegisteredAction(vo)
+                        && !NcActionAuthInlayProvider.findAuthVos(table.getNccActionURLSearchUI().getProject(), vo.getActionName()).isEmpty())));
                 openAuthXml.addActionListener(new ActionListener() {
                     public void actionPerformed(ActionEvent e) {
                         table.openAuthXml(vo);
@@ -623,6 +640,10 @@ public class ActionResultListTable extends AutoFitJBTable {
         if (vo == null) {
             return;
         }
+        if (isRegisteredAction(vo) && StringUtil.isNotBlank(vo.getClazz())) {
+            NcActionJavaTargets.openForAction(project, vo.getActionName(), vo.getClazz());
+            return;
+        }
 
         GlobalSearchScope scope = ProjectUtil.getGlobalSearchScope(project);
         try {
@@ -670,6 +691,10 @@ public class ActionResultListTable extends AutoFitJBTable {
 
     public static void openClass(ActionResultListTable table, Project project, ActionResultDTO vo) {
         if (vo == null) {
+            return;
+        }
+        if (isRegisteredAction(vo) && StringUtil.isNotBlank(vo.getClazz())) {
+            NcActionJavaTargets.openForAction(project, vo.getActionName(), vo.getClazz());
             return;
         }
 

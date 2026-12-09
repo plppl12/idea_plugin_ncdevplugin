@@ -3,19 +3,12 @@ package com.air.nc5dev.editor.hints;
 import com.air.nc5dev.nccrequstsearch.RequestMappingItemProvider;
 import com.air.nc5dev.util.CollUtil;
 import com.air.nc5dev.util.Icons;
-import com.air.nc5dev.util.NCCActionRefreshUtil;
 import com.air.nc5dev.util.StringUtil;
 import com.air.nc5dev.util.idea.LogUtil;
 import com.air.nc5dev.util.idea.ProjectUtil;
 import com.air.nc5dev.vo.NCCActionInfoVO;
 import com.intellij.codeInsight.daemon.DaemonCodeAnalyzer;
-import com.intellij.codeInsight.hints.FactoryInlayHintsCollector;
-import com.intellij.codeInsight.hints.ImmediateConfigurable;
-import com.intellij.codeInsight.hints.InlayHintsCollector;
-import com.intellij.codeInsight.hints.InlayHintsProvider;
-import com.intellij.codeInsight.hints.InlayHintsSink;
-import com.intellij.codeInsight.hints.NoSettings;
-import com.intellij.codeInsight.hints.SettingsKey;
+import com.intellij.codeInsight.hints.*;
 import com.intellij.codeInsight.hints.presentation.InlayPresentation;
 import com.intellij.codeInsight.hints.presentation.MouseButton;
 import com.intellij.codeInsight.hints.presentation.PresentationFactory;
@@ -26,22 +19,13 @@ import com.intellij.openapi.project.DumbService;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.openapi.vfs.VirtualFileManager;
-import com.intellij.psi.PsiAnonymousClass;
-import com.intellij.psi.PsiClass;
-import com.intellij.psi.PsiElement;
-import com.intellij.psi.PsiFile;
-import com.intellij.psi.PsiIdentifier;
+import com.intellij.psi.*;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
-import javax.swing.JPanel;
+import javax.swing.*;
 import java.io.File;
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Locale;
-import java.util.Map;
-import java.util.Set;
+import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -102,14 +86,13 @@ public class NcActionInlayHintProvider implements InlayHintsProvider<NoSettings>
                     return true;
                 }
 
-                List<NCCActionInfoVO> vos = RequestMappingItemProvider.findByClass(project, qualifiedName);
+                warmUp(project);
+                final List<NCCActionInfoVO> vos = collectActionVos(project, qualifiedName);
                 if (CollUtil.isEmpty(vos)) {
-                    // 缓存还是空的 → 后台扫一次；已经有缓存只是这个类没注册 → 什么都不显示
-                    warmUp(project);
                     return true;
                 }
 
-                // 同一个 URL + 同一个 XML 才算重复；同一个类在不同 XML 注册的多个 VO 都要保留，
+                // 同一个 URL + 同一个 XML + 同一行才算重复；同一个类在不同 XML 注册的多个 VO 都要保留，
                 // 否则工程 client / NCHOME 解压 / NCHOME jar 里只留一个，点击看不到其它注册位置。
                 Map<String, NCCActionInfoVO> byUrlAndXml = new LinkedHashMap<>();
                 for (NCCActionInfoVO vo : vos) {
@@ -117,7 +100,10 @@ public class NcActionInlayHintProvider implements InlayHintsProvider<NoSettings>
                     if (url.isEmpty()) {
                         continue;
                     }
-                    String key = url + "|" + StringUtil.get(vo.getXmlPath());
+                    String key = url + "|" + StringUtil.firstNotBlack(vo.getXmlPath()
+                            // , vo.getAuthPath()
+                            , StringUtil.get(vo.getXmlPath()) + "|" + vo.getRow()
+                    );
                     if (byUrlAndXml.containsKey(key)) {
                         continue;
                     }
@@ -128,7 +114,8 @@ public class NcActionInlayHintProvider implements InlayHintsProvider<NoSettings>
                 }
                 final List<NCCActionInfoVO> targets = new ArrayList<>(byUrlAndXml.values());
                 // List.sort 稳定排序：工程 > NCHOME 解压 > NCHOME jar，同级保持缓存里原有顺序
-                targets.sort((left, right) -> Integer.compare(sourceRank(left), sourceRank(right)));
+                targets.sort(Comparator.comparingInt(NcActionInlayHintProvider::sourceRank)
+                        .thenComparing(vo -> StringUtil.get(vo.getXmlPath())));
 
                 String text = describe(targets);
                 String tooltip = tooltip(targets);
@@ -146,6 +133,18 @@ public class NcActionInlayHintProvider implements InlayHintsProvider<NoSettings>
 
                 if (action) {
                     sink.addBlockElement(identifier.getTextOffset(), false, true, 0, clickable);
+                    var authorizations = targets.stream().map(NCCActionInfoVO::getActionName)
+                            .filter(name -> !StringUtil.isBlank(name)).distinct()
+                            .flatMap(name -> NcActionAuthInlayProvider.findAuthVos(project, name).stream())
+                            .collect(java.util.stream.Collectors.toList());
+                    if (!authorizations.isEmpty()) {
+                        var authHint = factory.onClick(factory.text(" 鉴权配置 +" + authorizations.size()),
+                                MouseButton.Left, (event, payload) -> {
+                                    NcActionAuthInlayProvider.openAuthOrChoose(project, authorizations);
+                                    return null;
+                                });
+                        sink.addInlineElement(identifier.getTextRange().getEndOffset(), true, authHint);
+                    }
                 } else {
                     sink.addInlineElement(identifier.getTextRange().getEndOffset(), true, clickable);
                 }
@@ -158,12 +157,9 @@ public class NcActionInlayHintProvider implements InlayHintsProvider<NoSettings>
      * 首次没有缓存时预热：后台扫描一次项目里的 action/upm 配置，扫完重启高亮把提示刷出来。 <br>
      * 注意不能在这里同步扫，否则会卡住高亮线程。
      */
-    private static void warmUp(@NotNull Project project) {
+    static void warmUp(@NotNull Project project) {
         String basePath = project.getBasePath();
         final String key = basePath == null ? "" : basePath;
-        if (RequestMappingItemProvider.ALL_ACTIONS_BY_CLASS.containsKey(key)) {
-            return;
-        }
         if (DumbService.getInstance(project).isDumb()) {
             //索引没好，扫也扫不出来，等 smart 模式时再试
             return;
@@ -176,7 +172,7 @@ public class NcActionInlayHintProvider implements InlayHintsProvider<NoSettings>
             @Override
             public void run(@NotNull ProgressIndicator indicator) {
                 try {
-                    NCCActionRefreshUtil.reloadProjectAction(project);
+                    RequestMappingItemProvider.getMe().initScan(project);
                 } catch (Throwable e) {
                     //扫描失败就把标记去掉，下次编辑时还能再试
                     WARMING.remove(key);
@@ -191,6 +187,49 @@ public class NcActionInlayHintProvider implements InlayHintsProvider<NoSettings>
                 }
             }
         }.queue();
+    }
+
+    /**
+     * 查这个类的全部注册：先走「按类名」索引；索引被 build / reloadProjectAction 清掉后可能只剩工程 VO，
+     * 这时降级从全量缓存 ALL_ACTIONS 里按 clazz 再筛一遍——NCHOME 的 VO 一直在 ALL_ACTIONS 里，
+     * 否则 action xml 在 NCHOME 的 hotwebs/.../yyconfig 下时提示会「时灵时不灵」。 <br>
+     * 只做内存读，不扫盘，EDT 安全。
+     */
+    @NotNull
+    private static List<NCCActionInfoVO> collectActionVos(@NotNull Project project, @NotNull String clazz) {
+        List<NCCActionInfoVO> result = new ArrayList<>(RequestMappingItemProvider.findByClass(project, clazz));
+
+        boolean hasHome = false;
+        for (NCCActionInfoVO vo : result) {
+            if (vo != null && vo.getFrom() == NCCActionInfoVO.FROM_HOME) {
+                hasHome = true;
+                break;
+            }
+        }
+        if (hasHome) {
+            return result;
+        }
+
+        String key = RequestMappingItemProvider.getKey(project);
+        if (key == null) {
+            return result;
+        }
+        Map<String, NCCActionInfoVO> all = RequestMappingItemProvider.ALL_ACTIONS.get(key);
+        if (CollUtil.isEmpty(all)) {
+            return result;
+        }
+
+        String name = clazz.trim();
+        // 遍历 ConcurrentHashMap 前先拷贝一份，避免和其他线程写缓存相互干扰
+        for (NCCActionInfoVO vo : new ArrayList<>(all.values())) {
+            if (vo == null || vo.getClazz() == null) {
+                continue;
+            }
+            if (name.equalsIgnoreCase(vo.getClazz().trim())) {
+                result.add(vo);
+            }
+        }
+        return result;
     }
 
     /**
@@ -379,13 +418,17 @@ public class NcActionInlayHintProvider implements InlayHintsProvider<NoSettings>
      */
     private static final class Target {
         final VirtualFile file;
-        /** 原始路径。file 为 null 时用它兜底打开，不能为 null（xmlPath 空串时该目标会被跳过）。 */
+        /**
+         * 原始路径。file 为 null 时用它兜底打开，不能为 null（xmlPath 空串时该目标会被跳过）。
+         */
         @NotNull
         final String path;
         final int row;
         final int column;
         final String text;
-        /** 来源标注（工程 / NCHOME解压 / NCHOME-jar），显示在 chooser 列表的 detail 里。 */
+        /**
+         * 来源标注（工程 / NCHOME解压 / NCHOME-jar），显示在 chooser 列表的 detail 里。
+         */
         @NotNull
         final String detail;
 
@@ -442,8 +485,8 @@ public class NcActionInlayHintProvider implements InlayHintsProvider<NoSettings>
             }
             // 解不到 file 也保留目标：path 取第一段（xmlPath 可能是多个路径用空格拼起来的），
             // 交给 NcTargetChooser 后台刷新 VFS 后重新解析并精确跳转，失败给可见提示。
-            String path = vf == null ? firstPath(xmlPath) : vf.getPath();
-            targets.add(new Target(vf, path, vo.getRow(), vo.getColumn(), text, sourceLabel(vo)));
+            String path = vf == null ? (vo.getType() == NCCActionInfoVO.TYPE_ACTION ? xmlPath : firstPath(xmlPath)) : vf.getPath();
+            targets.add(new Target(vf, path, vo.getRow(), vo.getColumn(), text, sourceLabel(vo) + " " + path));
         }
         return targets;
     }

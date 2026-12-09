@@ -5,7 +5,7 @@ import cn.hutool.core.util.StrUtil;
 import nc.vo.pub.lang.UFDate;
 import nc.vo.pub.lang.UFDateTime;
 
-import java.awt.Toolkit;
+import java.awt.*;
 import java.awt.datatransfer.Clipboard;
 import java.awt.datatransfer.DataFlavor;
 import java.awt.datatransfer.StringSelection;
@@ -513,5 +513,17 @@ public final class StringUtil extends StrUtil {
 
     public static String removeEnd(String str, String s) {
         return removeSuffix(str, s);
+    }
+
+    public static String firstNotBlack(String... ss) {
+        if (ss == null) {
+            return null;
+        }
+        for (String s : ss) {
+            if (isNotBlank(s)) {
+                return s;
+            }
+        }
+        return null;
     }
 }

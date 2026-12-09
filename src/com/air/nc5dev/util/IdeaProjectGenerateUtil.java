@@ -64,6 +64,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Stream;
 
 /***
@@ -673,29 +674,51 @@ public class IdeaProjectGenerateUtil {
 
         final Project targetProject = project;
         final File targetNcHome = ncHome;
+        final List<NcLibraryScan> scanned = new ArrayList<>();
+        final AtomicBoolean canceled = new AtomicBoolean(false);
 
-        // NCHOME 下面动辄几万个 jar，扫描 + 建库都很耗时。
-        // 原来整段逻辑都跑在 EDT 的单个 write action 里，所以没有进度、界面还会卡死。
-        // 现在：扫描和建库都放后台线程，带进度条、可取消；只有真正改项目模型时才回 EDT 执行写操作。
+        // NCHOME 下面动辄几万个 jar，扫描非常耗时。分两阶段：
+        // 1) 模态 Task 里只做纯读的文件扫描，带进度、可取消，绝不触碰项目模型；
+        // 2) ProgressManager.run 返回后模态已经解除，回到 default modality 再统一写入。
+        // 这样 TransactionGuard 不会把 EDT 上的 runWriteAction 判成 write-unsafe。
         ProgressManager.getInstance().run(new Task.Modal(project, "更新 NC 库依赖", true) {
             @Override
             public void run(@NotNull ProgressIndicator indicator) {
                 indicator.setIndeterminate(false);
                 indicator.setFraction(0D);
 
-                updateApplicationNCLibrarysInBackground(targetProject, targetNcHome, indicator);
+                try {
+                    scanNCLibrariesInBackground(targetProject, targetNcHome, indicator, scanned);
+                } catch (ProcessCanceledException pce) {
+                    canceled.set(true);
+                    throw pce;
+                }
+
+                indicator.setText("扫描完成，准备写入依赖...");
+                indicator.setFraction(1D);
             }
 
             @Override
             public void onSuccess() {
-                LogUtil.infoAndHide("更新 NC 库依赖 完成。");
+                LogUtil.infoAndHide("更新 NC 库依赖 扫描完成。");
             }
 
             @Override
             public void onCancel() {
+                canceled.set(true);
                 LogUtil.infoAndHide("更新 NC 库依赖 已取消。");
             }
         });
+
+        // 模态进度框必须已经完全关闭，才允许执行写操作。
+        if (canceled.get() || targetProject.isDisposed()) {
+            return;
+        }
+
+        ApplicationManager.getApplication().invokeAndWait(
+                () -> ApplicationManager.getApplication().runWriteAction(
+                        () -> applyNCLibraries(targetProject, scanned)),
+                ModalityState.defaultModalityState());
     }
 
     /**
@@ -734,25 +757,23 @@ public class IdeaProjectGenerateUtil {
     }
 
     /**
-     * 更新 NC 库依赖的真正实现，耗时操作全部在这个后台线程里做 <br>
-     * 1. 扫描 NCHOME 得到每种库需要引用的文件（最耗时） <br>
-     * 2. 回 EDT 创建/更新 Library <br>
-     * 3. 回 EDT 写模块依赖 <br>
+     * 后台扫描 NCHOME，得到每种库需要引用的文件（纯读，不修改任何项目模型）<br>
+     * 结果写回 scans，模态 Task 结束后由 {@link #applyNCLibraries} 统一写入。<br>
      *
      * @param project   项目
      * @param ncHome    NC HOME
      * @param indicator 进度条
+     * @param scans     扫描定义及结果的收集器
      */
-    private static void updateApplicationNCLibrarysInBackground(@NotNull Project project, @NotNull File ncHome,
-                                                               @NotNull ProgressIndicator indicator) {
+    private static void scanNCLibrariesInBackground(@NotNull Project project, @NotNull File ncHome,
+                                                    @NotNull ProgressIndicator indicator,
+                                                    @NotNull List<NcLibraryScan> scans) {
         try {
-            ArrayList<LibraryEx> libraries = new ArrayList<>();
             // 是否为行业版
             boolean hyVersion = true; // ProjectNCConfigUtil.isHyVersion(project);
             boolean u8Cloud = NcVersionEnum.U8Cloud.equals(ProjectNCConfigUtil.getNCVersion());
 
             // 1. 先把需要扫描的库全部列出来，方便算总进度
-            ArrayList<NcLibraryScan> scans = new ArrayList<>();
             scans.add(new NcLibraryScan(ProjectNCConfigUtil.LIB_Ant_Library
                     , false, IoUtil::serachAllNcAntJars));
             scans.add(new NcLibraryScan(ProjectNCConfigUtil.LIB_Product_Common_Library
@@ -802,24 +823,21 @@ public class IdeaProjectGenerateUtil {
             scans.add(new NcLibraryScan(ProjectNCConfigUtil.LIB_RESOURCES
                     , false, IoUtil::serachResources));
 
-            // 扫描 + 建库 两个阶段，外加 U8Cloud 的 xerces.jar 和 模块依赖 两个小步骤
-            final int totalWork = scans.size() * 2 + 2;
-            int step = 0;
-
-            // U8Cloud 的第一个依赖：xerces.jar
+            // U8Cloud 的第一个依赖：xerces.jar，路径是固定的，不需要扫描，预先填好文件即可
             if (u8Cloud) {
                 File jar = new File(ncHome, "external" + File.separatorChar + "lib" + File.separatorChar
                         + "xerces.jar");
                 if (jar.isFile()) {
-                    checkCanceled(indicator);
-                    indicator.setText("创建依赖库：" + ProjectNCConfigUtil.U8C_RUN_FIRST_DEPEND);
-                    indicator.setFraction((double) ++step / totalWork);
-                    addLibrary(project, ProjectNCConfigUtil.U8C_RUN_FIRST_DEPEND
-                            , CollUtil.toList(jar), libraries);
+                    ArrayList<File> xercesFiles = new ArrayList<>();
+                    xercesFiles.add(jar);
+                    scans.add(0, new NcLibraryScan(ProjectNCConfigUtil.U8C_RUN_FIRST_DEPEND
+                            , false, home -> xercesFiles));
                 }
             }
 
             // 2. 后台线程扫描所有文件（大目录扫描支持取消，见 IoUtil#scanProgressTick）
+            final int totalWork = scans.size();
+            int step = 0;
             for (NcLibraryScan scan : scans) {
                 checkCanceled(indicator);
                 indicator.setText("扫描依赖：" + scan.libraryName);
@@ -837,47 +855,6 @@ public class IdeaProjectGenerateUtil {
                     scan.files = new ArrayList<>();
                 }
             }
-
-            // 3. 回 EDT 创建/更新 Library
-            for (NcLibraryScan scan : scans) {
-                checkCanceled(indicator);
-                indicator.setText("创建依赖库：" + scan.libraryName);
-                indicator.setFraction((double) step / totalWork);
-                ++step;
-
-                if (scan.skipWhenEmpty && scan.files.isEmpty()) {
-                    continue;
-                }
-
-                addLibrary(project, scan.libraryName, scan.files, libraries);
-            }
-
-            // 4. 回 EDT 向项目模块依赖中增加新增的库
-            checkCanceled(indicator);
-            indicator.setText("写入模块依赖...");
-            indicator.setFraction((double) step / totalWork);
-
-            final ArrayList<LibraryEx> finalLibraries = libraries;
-            // 进度框是模态的，必须用 ModalityState.any()，否则 EDT 上的写操作会被模态状态挡住导致卡死
-            ApplicationManager.getApplication().invokeAndWait(() ->
-                    ApplicationManager.getApplication().runWriteAction(() -> {
-                        Module[] modules = IdeaProjectGenerateUtil.getProjectModules(project);
-                        for (Module module : modules) {
-                            for (LibraryEx library : finalLibraries) {
-                                if (library == null) {
-                                    continue;
-                                }
-
-                                ApplicationLibraryUtil.removeLib(module, library.getName());
-
-                                ModuleRootModificationUtil.addDependency(module, library
-                                        , ProjectNCConfigUtil.getLibScope(module), false);
-                            }
-                        }
-                    }), ModalityState.any());
-
-            indicator.setText("更新 NC 库依赖 完成");
-            indicator.setFraction(1D);
         } catch (ProcessCanceledException pce) {
             throw pce;
         } catch (Exception e) {
@@ -889,21 +866,35 @@ public class IdeaProjectGenerateUtil {
     }
 
     /**
-     * 回 EDT 创建/更新一个 Library（ApplicationLibraryUtil#addApplicationLibrary 内部自己开写操作）
+     * 在模态进度框关闭之后、default modality 的 EDT write action 中统一写入所有库及模块依赖。<br>
+     * ApplicationLibraryUtil#addApplicationLibrary 内部自带 runWriteAction，嵌套写操作是允许的。<br>
      *
-     * @param project     项目
-     * @param libraryName 库名
-     * @param files       库文件
-     * @param collector   收集创建好的库
+     * @param project 项目
+     * @param scanned 后台扫描的结果
      */
-    private static void addLibrary(@NotNull Project project, @NotNull String libraryName, @NotNull List<File> files
-            , @NotNull final ArrayList<LibraryEx> collector) {
-        ApplicationManager.getApplication().invokeAndWait(() -> {
-            LibraryEx library = ApplicationLibraryUtil.addApplicationLibrary(project, libraryName, files);
-            if (library != null) {
-                collector.add(library);
+    private static void applyNCLibraries(@NotNull Project project, @NotNull List<NcLibraryScan> scanned) {
+        ArrayList<LibraryEx> libraries = new ArrayList<>();
+        for (NcLibraryScan scan : scanned) {
+            List<File> files = scan.files == null ? new ArrayList<>() : scan.files;
+            if (scan.skipWhenEmpty && files.isEmpty()) {
+                continue;
             }
-        }, ModalityState.any());
+
+            LibraryEx library = ApplicationLibraryUtil.addApplicationLibrary(project, scan.libraryName, files);
+            if (library != null) {
+                libraries.add(library);
+            }
+        }
+
+        Module[] modules = IdeaProjectGenerateUtil.getProjectModules(project);
+        for (Module module : modules) {
+            for (LibraryEx library : libraries) {
+                ApplicationLibraryUtil.removeLib(module, library.getName());
+
+                ModuleRootModificationUtil.addDependency(module, library
+                        , ProjectNCConfigUtil.getLibScope(module), false);
+            }
+        }
     }
 
     /**
