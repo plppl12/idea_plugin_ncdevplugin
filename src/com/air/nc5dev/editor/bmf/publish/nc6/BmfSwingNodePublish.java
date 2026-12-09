@@ -2,7 +2,7 @@ package com.air.nc5dev.editor.bmf.publish.nc6;
 
 import com.air.nc5dev.editor.bmf.ddl.BmfDdlDialect;
 import com.air.nc5dev.editor.database.DatabaseTableBackup;
-
+import com.air.nc5dev.util.idea.LogUtil;
 import com.intellij.openapi.progress.ProgressIndicator;
 
 import java.io.IOException;
@@ -13,11 +13,7 @@ import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
+import java.util.*;
 import java.util.stream.Stream;
 
 final class BmfSwingNodePublish {
@@ -37,12 +33,14 @@ final class BmfSwingNodePublish {
             Path destination = root.resolve(relative).normalize();
             if (!destination.startsWith(root)) throw new IOException("文件路径超出输出目录 · " + relative);
             if (Files.exists(destination, LinkOption.NOFOLLOW_LINKS)) {
-                if ((!replace && !isLanguageResource(relative)) || !Files.isRegularFile(destination, LinkOption.NOFOLLOW_LINKS)) {
+                if ((!replace && !isLanguageResource(relative)) || !Files.isRegularFile(destination,
+                        LinkOption.NOFOLLOW_LINKS)) {
                     conflicts.add(relative);
                 }
             }
             for (Path dir = destination.getParent(); !dir.equals(root); dir = dir.getParent()) {
-                if (Files.exists(dir, LinkOption.NOFOLLOW_LINKS) && !Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) {
+                if (Files.exists(dir, LinkOption.NOFOLLOW_LINKS) && !Files.isDirectory(dir,
+                        LinkOption.NOFOLLOW_LINKS)) {
                     conflicts.add(root.relativize(dir).toString());
                     break;
                 }
@@ -78,6 +76,8 @@ final class BmfSwingNodePublish {
                     // Check the table and columns without writing or reading any rows.
                 }
             } catch (SQLException error) {
+                error.printStackTrace();
+                LogUtil.error(error.toString(), error);
                 SQLException mismatch = new SQLException(row.table + " · " + error.getMessage(),
                         error.getSQLState(), error.getErrorCode(), error);
                 if (schemaFailure == null) schemaFailure = new SQLException("目标库注册表结构不匹配", mismatch);
@@ -139,6 +139,12 @@ final class BmfSwingNodePublish {
 
     static void apply(BmfSwingNodePlan plan, Path output, Connection database, boolean backup,
                       boolean replace, List<String> backups, ProgressIndicator progress) throws Exception {
+        apply(plan, output, database, backup, replace, backups, progress, null);
+    }
+
+    static void apply(BmfSwingNodePlan plan, Path output, Connection database, boolean backup,
+                      boolean replace, List<String> backups, ProgressIndicator progress, String backupSuffix)
+            throws Exception {
         Path root = output.toRealPath();
         verifyFiles(plan, root, replace);
         Path staging = Files.createTempDirectory(root, ".nc-swing-");
@@ -161,7 +167,8 @@ final class BmfSwingNodePublish {
                     List<String> tables = plan.rows.stream().map(row -> row.table).distinct()
                             .collect(java.util.stream.Collectors.toList());
                     BmfDdlDialect actual = BmfDdlDialect.detectProduct(database.getMetaData().getDatabaseProductName());
-                    DatabaseTableBackup.copy(database, actual.databaseDialect(), tables, backups, progress);
+                    DatabaseTableBackup.copy(database, actual.databaseDialect(), tables, backups, progress,
+                            backupSuffix);
                 }
                 database.setAutoCommit(false);
                 transactionStarted = true;
@@ -177,7 +184,8 @@ final class BmfSwingNodePublish {
                 Path target = root.resolve(relative);
                 progress.setText2(relative);
                 createParents(root, target.getParent(), createdDirectories);
-                if ((replace || isLanguageResource(relative)) && Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)) {
+                if ((replace || isLanguageResource(relative)) && Files.isRegularFile(target,
+                        LinkOption.NOFOLLOW_LINKS)) {
                     if (isLanguageResource(relative)) {
                         mergeLanguageResource(target, staging.resolve(relative), replace);
                     }
@@ -195,11 +203,17 @@ final class BmfSwingNodePublish {
                 database.commit();
             }
         } catch (Exception | Error error) {
+            error.printStackTrace();
+            LogUtil.error(error.toString(), error);
+
             failure = error;
             if (transactionStarted && !committing) {
                 try {
                     database.rollback();
                 } catch (SQLException rollback) {
+                    rollback.printStackTrace();
+                    LogUtil.error(rollback.toString(), rollback);
+                    error.printStackTrace();
                     error.addSuppressed(rollback);
                 }
             }
@@ -221,7 +235,8 @@ final class BmfSwingNodePublish {
             throw error;
         } finally {
             try (Stream<Path> paths = Files.walk(staging)) {
-                List<Path> temporary = paths.sorted(Collections.reverseOrder()).collect(java.util.stream.Collectors.toList());
+                List<Path> temporary =
+                        paths.sorted(Collections.reverseOrder()).collect(java.util.stream.Collectors.toList());
                 for (Path path : temporary) {
                     if (failure != null && !path.equals(staging) && replacedFiles.containsValue(path)) {
                         continue;
@@ -277,6 +292,8 @@ final class BmfSwingNodePublish {
                 statement.setString(1, row.id);
                 statement.executeUpdate();
             } catch (SQLException error) {
+                error.printStackTrace();
+                LogUtil.error(error.toString(), error);
                 throw new SQLException("清理旧注册失败：" + row.table + " / " + row.id,
                         error.getSQLState(), error.getErrorCode(), error);
             }
@@ -296,6 +313,8 @@ final class BmfSwingNodePublish {
                 for (Object value : row.columns.values()) statement.setObject(++parameter, value);
                 if (statement.executeUpdate() != 1) throw new SQLException("插入结果不是一条记录");
             } catch (SQLException error) {
+                error.printStackTrace();
+                LogUtil.error(error.toString(), error);
                 throw new SQLException("注册 SQL 第 " + index + " 条失败\n" + row.script(plan.dialect),
                         error.getSQLState(), error.getErrorCode(), error);
             }

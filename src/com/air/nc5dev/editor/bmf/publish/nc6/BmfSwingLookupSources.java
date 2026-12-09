@@ -121,7 +121,7 @@ final class BmfSwingLookupSources {
      * 内嵌为 Java 常量而非外部 .tpl：避免运行 classpath 里的模板与 Java 列号不同步，
      * 导致 getString(5) 抛"无效的列索引"。
      */
-    private static final String PARENT_FUNCTIONS_SQL =
+    private static String PARENT_FUNCTIONS_SQL =
             "SELECT f.cfunid, f.funcode, f.fun_name, NULLIF(f.parent_id, '~'), p.funcode "
                     + "FROM sm_funcregister f "
                     + "LEFT JOIN sm_funcregister p ON p.cfunid = NULLIF(f.parent_id, '~') "
@@ -131,21 +131,22 @@ final class BmfSwingLookupSources {
                     + "ORDER BY f.funcode";
 
     /**
-     * NC6 模块表 dap_dapsystem（官方 getPOwnModules / getOwnModules）。
+     * NC6 重量端发布弹框"模块名"字段的参照按钮，表 dap_dapsystem（官方 getPOwnModules / getOwnModules）。
      * 列序：1=moduleid（编码）、2=systypename（名称）、3=parentcode（上级编码，'~' 表示顶层）。
      */
-    private static final String MODULES_SQL =
+    private static String MODULES_SQL =
             "SELECT m.moduleid, m.systypename, m.parentcode FROM dap_dapsystem m "
                     + "WHERE COALESCE(m.dr, 0) = 0 "
                     + "AND (UPPER(m.moduleid) LIKE ? OR UPPER(m.systypename) LIKE ?) "
                     + "ORDER BY m.moduleid";
 
     /**
-     * NC6 模块树（dap_dapsystem），替代原 NCC 的应用注册树。
+     * NC6 重量端发布弹框"模块编码"/"模块树（辅助回填）"字段的参照按钮（dap_dapsystem），
+     * 替代原 NCC 的应用注册树。
      * 列序：1=moduleid（树键/回写编码）、2=systypename（名称）、3=parentcode、4=上级 moduleid。
      * parentcode 为 '~' 的顶层模块归一为 NULL，作为树的根。
      */
-    private static final String MODULE_TREE_SQL =
+    private static String MODULE_TREE_SQL =
             "SELECT m.moduleid, m.systypename, m.parentcode, NULLIF(m.parentcode, '~') "
                     + "FROM dap_dapsystem m "
                     + "WHERE COALESCE(m.dr, 0) = 0 "
@@ -153,13 +154,13 @@ final class BmfSwingLookupSources {
                     + "ORDER BY m.moduleid";
 
     /**
-     * NC6 菜单编码 / 上级菜单共用树，表 sm_menuitemreg。
+     * NC6 重量端发布弹框"菜单编码（可选）"/"上级菜单"字段的参照按钮，表 sm_menuitemreg。
      * 官方 getPMenuItems 顶层 ismenutype='Y'，getMenuItems 子级 menuitemcode like '<上级>__'；
      * 即层级完全由编码前缀表达（每级两位），表里没有 parentcode / pk_menuitem 父字段。
      * 这里用自连接按 SUBSTR(menuitemcode, 1, LENGTH(menuitemcode) - 2) 还原父编码。
      * 列序：1=menuitemcode（树键/回写编码）、2=menuitemname、3=funcode（绑定功能）、4=上级 menuitemcode。
      */
-    private static final String MENU_TREE_SQL =
+    private static String MENU_TREE_SQL =
             "SELECT DISTINCT m.menuitemcode, m.menuitemname, m.funcode, p.menuitemcode "
                     + "FROM sm_menuitemreg m "
                     + "LEFT JOIN sm_menuitemreg p "
@@ -169,30 +170,30 @@ final class BmfSwingLookupSources {
                     + "AND (UPPER(m.menuitemcode) LIKE ? OR UPPER(m.menuitemname) LIKE ?) "
                     + "ORDER BY m.menuitemcode";
 
-    /** 功能祖先：按 funcode 回查，列序与 PARENT_FUNCTIONS_SQL 一致（1..5）。 */
-    private static final String FUNCTION_ANCESTOR_BY_CODE_SQL =
+    /** 功能祖先：点"功能编码"参照按 funcode 回查父链，补齐树节点；列序与 PARENT_FUNCTIONS_SQL 一致（1..5）。 */
+    private static String FUNCTION_ANCESTOR_BY_CODE_SQL =
             "SELECT f.cfunid, f.funcode, f.fun_name, NULLIF(f.parent_id, '~'), p.funcode "
                     + "FROM sm_funcregister f "
                     + "LEFT JOIN sm_funcregister p ON p.cfunid = NULLIF(f.parent_id, '~') "
                     + "AND COALESCE(p.dr, 0) = 0 "
                     + "WHERE COALESCE(f.dr, 0) = 0 AND f.funcode = ?";
 
-    /** 功能祖先：按 cfunid 回查，列序与 PARENT_FUNCTIONS_SQL 一致（1..5）。 */
-    private static final String FUNCTION_ANCESTOR_BY_ID_SQL =
+    /** 功能祖先：点"上级功能"参照按 cfunid 回查父链，补齐树节点；列序与 PARENT_FUNCTIONS_SQL 一致（1..5）。 */
+    private static String FUNCTION_ANCESTOR_BY_ID_SQL =
             "SELECT f.cfunid, f.funcode, f.fun_name, NULLIF(f.parent_id, '~'), p.funcode "
                     + "FROM sm_funcregister f "
                     + "LEFT JOIN sm_funcregister p ON p.cfunid = NULLIF(f.parent_id, '~') "
                     + "AND COALESCE(p.dr, 0) = 0 "
                     + "WHERE COALESCE(f.dr, 0) = 0 AND f.cfunid = ?";
 
-    /** 模块树祖先：按 moduleid 回查，列序与 MODULE_TREE_SQL 一致（1..4）。 */
-    private static final String MODULE_TREE_ANCESTOR_SQL =
+    /** 模块树祖先："模块编码"/"模块树"参照按 moduleid 回查父链，补齐树节点；列序与 MODULE_TREE_SQL 一致（1..4）。 */
+    private static String MODULE_TREE_ANCESTOR_SQL =
             "SELECT m.moduleid, m.systypename, m.parentcode, NULLIF(m.parentcode, '~') "
                     + "FROM dap_dapsystem m "
                     + "WHERE COALESCE(m.dr, 0) = 0 AND m.moduleid = ?";
 
-    /** 菜单树祖先：按 menuitemcode 回查，列序与 MENU_TREE_SQL 一致（1..4）。 */
-    private static final String MENU_TREE_ANCESTOR_SQL =
+    /** 菜单树祖先："菜单编码"/"上级菜单"参照按 menuitemcode 回查父链，补齐树节点；列序与 MENU_TREE_SQL 一致（1..4）。 */
+    private static String MENU_TREE_ANCESTOR_SQL =
             "SELECT DISTINCT m.menuitemcode, m.menuitemname, m.funcode, p.menuitemcode "
                     + "FROM sm_menuitemreg m "
                     + "LEFT JOIN sm_menuitemreg p "
@@ -221,10 +222,10 @@ final class BmfSwingLookupSources {
     }
 
     /**
-     * 组织类型：NC6 官方 org_orgtype（业务单元/部门），回写 pk_orgtype。
+     * NC6 重量端发布弹框"组织类型"参照按钮，官方 org_orgtype（业务单元/部门），回写 pk_orgtype。
      * 界面查询 SQL 内嵌在 Java 中，不走模板；列序：1=pk_orgtype、2=displayname、3=code。
      */
-    private static final String ORGANIZATION_SQL =
+    private static String ORGANIZATION_SQL =
             "SELECT pk_orgtype, displayname, code FROM org_orgtype "
                     + "WHERE COALESCE(dr, 0) = 0 AND (isbusinessunittype = 'Y' OR isdepttype = 'Y') "
                     + "AND (UPPER(code) LIKE ? OR UPPER(displayname) LIKE ?) ORDER BY taborder";

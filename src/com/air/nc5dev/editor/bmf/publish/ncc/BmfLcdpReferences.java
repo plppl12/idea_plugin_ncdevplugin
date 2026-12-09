@@ -2,31 +2,35 @@ package com.air.nc5dev.editor.bmf.publish.ncc;
 
 import com.air.nc5dev.util.NcSearchQuery;
 import com.air.nc5dev.util.PinyinSearchUtil;
+import lombok.Getter;
+import lombok.Setter;
+import lombok.experimental.Accessors;
 
 import java.sql.Connection;
 import java.sql.SQLException;
-import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.HashSet;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.Objects;
+import java.util.*;
 import java.util.stream.Collectors;
 
-final class BmfLcdpReferences {
-    enum Kind { APP_CATEGORY, MOBILE_APP_CATEGORY, PARENT_MENU, USER_DEF_CATEGORY, PUBLISHED_APP, ORG_TYPE }
+@Getter
+class BmfLcdpReferences {
+    enum Kind {APP_CATEGORY, MOBILE_APP_CATEGORY, PARENT_MENU, USER_DEF_CATEGORY, PUBLISHED_APP, ORG_TYPE}
 
-    static final class Choice {
-        final String key;
-        final String value;
-        final String code;
-        final String name;
-        final String scope;
-        final String parent;
-        final String path;
-        /** 官方参照中的 dap_dapsystem 模块是分组节点，不能作为最终 appclass 值写回。 */
-        final boolean group;
+    @Getter
+    @Setter
+    @Accessors(chain = true)
+    static class Choice {
+        String key;
+        String value;
+        String code;
+        String name;
+        String scope;
+        String parent;
+        String path;
+        String entity;
+        /**
+         * 官方参照中的 dap_dapsystem 模块是分组节点，不能作为最终 appclass 值写回。
+         */
+        boolean group;
 
         Choice(String key, String value, String code, String name, String scope, String parent, String path) {
             this(key, value, code, name, scope, parent, path, "DAP".equals(scope));
@@ -62,7 +66,12 @@ final class BmfLcdpReferences {
      * 不属于发布产物，不能放到 templates 里（模板只保留发布最终生成的 SQL/代码）。
      * 列序固定：1=key、2=value、3=code、4=name、5=scope、6=parent。
      */
-    private static final String MODULE_HELPER =
+    /**
+     * 顶层模块子查询，供下面两种"应用分类"SQL 拼接使用：
+     * 官方把 dap_dapsystem 顶/二级当分组节点（isleaf=N），不能写回 appclass，
+     * 这里先取出顶层模块编码，用于区分分组与可选末级分类。
+     */
+    private static String MODULE_HELPER =
             "SELECT t.moduleid FROM dap_dapsystem t WHERE COALESCE(t.dr, 0) = 0 AND t.islightmodule = 'Y' "
                     + "AND (t.parentcode = '~' OR t.parentcode IS NULL)";
 
@@ -76,10 +85,18 @@ final class BmfLcdpReferences {
                 + "FROM sm_appregister a WHERE a.apptype NOT IN (1, 2) AND COALESCE(a.dr, 0) = 0";
     }
 
-    private static final String APP_CATEGORY_SQL = appCategorySql("<>")
+    /**
+     * NCC 代码定制/PC 发布：发布弹框"应用分类"字段旁的选择按钮（"选择应用分类"）弹出的参照列表。
+     * 取 PC 侧末级应用分类（def1 != 'isMobile'），含可展开的模块分组节点。
+     */
+    private static String APP_CATEGORY_SQL = appCategorySql("<>")
             + " ORDER BY 3, 4";
 
-    private static final String MOBILE_APP_CATEGORY_SQL = appCategorySql("=")
+    /**
+     * NCC 移动端发布：发布弹框"应用分类"字段的参照按钮，取移动端分类（def1='isMobile'）。
+     * 与 {@link #APP_CATEGORY_SQL} 共用主体，仅 def1 条件相反。
+     */
+    private static String MOBILE_APP_CATEGORY_SQL = appCategorySql("=")
             + " AND (a.parent_id IN (SELECT m.moduleid FROM dap_dapsystem m WHERE COALESCE(m.dr, 0) = 0 "
             + "AND m.islightmodule = 'Y' AND COALESCE(m.def1, ' ') = 'isMobile') "
             + "OR a.parent_id IN (SELECT c.code FROM sm_appregister c WHERE COALESCE(c.dr, 0) = 0 "
@@ -87,21 +104,42 @@ final class BmfLcdpReferences {
             + "WHERE COALESCE(m.dr, 0) = 0 AND m.islightmodule = 'Y' AND COALESCE(m.def1, ' ') = 'isMobile'))) "
             + "ORDER BY 3, 4";
 
-    private static final String PARENT_MENU_SQL =
+    /**
+     * NCC PC 发布：发布弹框"上级菜单"字段旁的"选择上级菜单项"按钮弹出的参照列表。
+     * 只列默认菜单组（sm_appmenureg.isdefault='Y'）下的菜单项。
+     */
+    private static String PARENT_MENU_SQL =
             "SELECT m.pk_menuitem, m.menuitemcode, m.menuitemcode, m.menuitemname, m.pk_menu, m.parentcode "
                     + "FROM sm_appmenuitem m WHERE COALESCE(m.dr, 0) = 0 AND EXISTS ("
                     + "SELECT 1 FROM sm_appmenureg r WHERE r.pk_menu = m.pk_menu AND r.isdefault = 'Y' "
                     + "AND COALESCE(r.dr, 0) = 0) ORDER BY m.menuitemcode, m.menuitemname";
 
-    private static final String USER_DEF_CATEGORY_SQL =
+    /**
+     * NCC PC 发布：勾选"自定义项"后出现的"选择用户定义属性组分类"按钮弹出的参照列表。
+     * 只列顶层规则（parent_id IS NULL）。
+     */
+    private static String USER_DEF_CATEGORY_SQL =
             "SELECT r.pk_userdefrule, r.pk_userdefrule, r.code, r.name, NULL, NULL FROM bd_userdefrule r "
                     + "WHERE r.parent_id IS NULL AND COALESCE(r.dr, 0) = 0 ORDER BY r.code, r.name";
 
-    private static final String PUBLISHED_APP_SQL =
-            "SELECT a.pk_appregister, a.code, a.code, a.name, a.own_module, a.parent_id FROM sm_appregister a "
-                    + "WHERE a.apptype = 1 AND COALESCE(a.dr, 0) = 0 AND a.mdid = ? ORDER BY a.code, a.name";
+    /**
+     * NCC 代码定制：发布弹框顶部"从已发布应用新增"按钮弹出的参照列表。
+     * 按当前组件 mdid 过滤已发布应用（apptype=1）；query 只需一个参数（component）。
+     */
+    private static String PUBLISHED_APP_SQL =
+            "select tt.* from( SELECT a.pk_appregister, a.mdid, a.code, a.name, a.own_module, a.parent_id FROM " +
+                    "sm_appregister a "
+                    + " WHERE a.apptype = 1 AND COALESCE(a.dr, 0) = 0 AND a.mdid = ?  "
+                    + " UNION ALL "
+                    + " SELECT a1.pk_appregister, a1.mdid, a1.code, a1.name, a1.own_module, a1.parent_id"
+                    + " FROM sm_appregister a1 WHERE a1.apptype = 1 AND COALESCE(a1.dr, 0) = 0"
+                    + " AND a1.mdid != ?   ) tt ORDER BY tt.code, tt.name ";
 
-    private static final String ORG_TYPE_SQL =
+    /**
+     * NCC 代码定制/移动端：发布弹框"组织类型"下拉框的数据源，切换数据源时异步加载。
+     * 列序与上面一致，但界面只读 name 作为下拉项。
+     */
+    private static String ORG_TYPE_SQL =
             "SELECT o.pk_orgtype, o.pk_orgtype, o.pk_orgtype, o.name, NULL, NULL FROM org_orgtype o "
                     + "WHERE COALESCE(o.dr, 0) = 0 ORDER BY o.name, o.pk_orgtype";
 
@@ -133,11 +171,19 @@ final class BmfLcdpReferences {
             query.setQueryTimeout(20);
             if (kind == Kind.PUBLISHED_APP) {
                 query.setString(1, component);
+                query.setString(2, component);
             }
             try (var rows = query.executeQuery()) {
                 while (rows.next()) {
-                    Choice choice = new Choice(rows.getString(1), rows.getString(2), rows.getString(3),
-                            rows.getString(4), rows.getString(5), rows.getString(6), "");
+                    Choice choice = new Choice(rows.getString(1)
+                            , rows.getString(2)
+                            , rows.getString(3)
+                            , rows.getString(4)
+                            , rows.getString(5)
+                            , rows.getString(6)
+                            , ""
+                    )
+                            .setEntity(rows.getString(2));
                     if (!choice.value.isEmpty()) {
                         choices.add(choice);
                     }
@@ -160,7 +206,9 @@ final class BmfLcdpReferences {
                                 choice.name, PinyinSearchUtil.searchable(choice.name),
                                 choice.path, PinyinSearchUtil.searchable(choice.path),
                                 choice.scope, PinyinSearchUtil.searchable(choice.scope),
-                                choice.value, PinyinSearchUtil.searchable(choice.value))))
+                                choice.value, PinyinSearchUtil.searchable(choice.value),
+                                choice.entity, PinyinSearchUtil.searchable(choice.entity)
+                        )))
                 .filter(row -> row.getValue() >= 0)
                 .sorted(Map.Entry.comparingByValue(Comparator.reverseOrder()))
                 .map(Map.Entry::getKey).collect(Collectors.toList());

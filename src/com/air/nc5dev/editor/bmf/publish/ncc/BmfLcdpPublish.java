@@ -1,14 +1,15 @@
 package com.air.nc5dev.editor.bmf.publish.ncc;
 
+import com.air.nc5dev.editor.bmf.ddl.BmfDdlDialect;
+import com.air.nc5dev.editor.bmf.generation.BmfJavaOutput;
+import com.air.nc5dev.editor.database.DatabaseConnections;
+import com.air.nc5dev.editor.database.DatabaseTableBackup;
+import com.air.nc5dev.util.idea.LogUtil;
 import com.air.nc5dev.util.template.CodeTemplates;
+import com.air.nc5dev.vo.NCDataSourceVO;
 import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.parser.Feature;
 import com.alibaba.fastjson.serializer.SerializerFeature;
-import com.air.nc5dev.editor.bmf.ddl.BmfDdlDialect;
-import com.air.nc5dev.editor.database.DatabaseTableBackup;
-import com.air.nc5dev.editor.bmf.generation.BmfJavaOutput;
-import com.air.nc5dev.editor.database.DatabaseConnections;
-import com.air.nc5dev.vo.NCDataSourceVO;
 import com.intellij.openapi.progress.ProgressIndicator;
 
 import java.io.IOException;
@@ -17,71 +18,112 @@ import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
-import java.sql.Connection;
 import java.sql.Blob;
 import java.sql.Clob;
+import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
-import java.util.stream.Stream;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 final class BmfLcdpPublish {
-    /** 发布脚本目录名：年_月_日_时_分_秒（如 2026_12_08_21_23_07）。 */
+    /**
+     * 发布脚本目录名：年_月_日_时_分_秒（如 2026_12_08_21_23_07）。
+     */
     private static final DateTimeFormatter STAMP = DateTimeFormatter.ofPattern("uuuu_MM_dd_HH_mm_ss");
     private static final DateTimeFormatter NC_TIMESTAMP = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss");
     private static final String RECORD = "lcdp.properties";
 
     /* 界面查询 SQL：只用于插件读取目标库，不属于发布产物，因此内嵌在 Java 中而不是模板文件。
        只有发布最终生成的插入/更新数据库 SQL 与代码文件才走 templates。 */
-    private static final String DESKTOP_HISTORY_SQL =
+    /**
+     * NCC PC 代码定制：发布弹框"从官方记录导入"下拉的历史列表（表 cfy_history）。
+     */
+    private static String DESKTOP_HISTORY_SQL =
             "SELECT h.pk_history, COALESCE(a.code, h.pk_appregister), h.page_type, h.ts "
                     + "FROM cfy_history h LEFT JOIN sm_appregister a ON a.pk_appregister = h.pk_appregister "
                     + "WHERE h.componentid = ? AND COALESCE(h.dr, 0) = 0 ORDER BY h.ts DESC";
-    private static final String MOBILE_HISTORY_SQL =
+    /**
+     * NCC 移动端发布：发布弹框"从官方记录导入"下拉的历史列表（表 cfy_mobile_history）。
+     */
+    private static String MOBILE_HISTORY_SQL =
             "SELECT h.pk_history, COALESCE(a.code, h.pk_appregister), h.page_type, h.ts "
                     + "FROM cfy_mobile_history h LEFT JOIN sm_appregister a ON a.pk_appregister = h.pk_appregister "
                     + "WHERE h.componentid = ? AND COALESCE(h.dr, 0) = 0 ORDER BY h.ts DESC";
-    private static final String REF_HISTORY_SQL =
+    /**
+     * NCC 参照发布：发布弹框"从官方记录导入"下拉的历史列表，合并 cfy_ref_config 与 cfy_ref_history。
+     */
+    private static String REF_HISTORY_SQL =
             "SELECT pk_config, code, name, ts FROM cfy_ref_config "
                     + "WHERE componentid = ? AND COALESCE(dr, 0) = 0 "
                     + "UNION ALL "
                     + "SELECT pk_history, NULL, NULL, ts FROM cfy_ref_history "
                     + "WHERE componentid = ? AND COALESCE(dr, 0) = 0 ORDER BY 4 DESC";
-    private static final String DESKTOP_HISTORY_CONFIG_SQL =
+
+    /**
+     * NCC PC 代码定制：在"从官方记录导入"里选中某条历史后，读取其 history_data 配置正文。
+     */
+    private static String DESKTOP_HISTORY_CONFIG_SQL =
             "SELECT history_data FROM cfy_history WHERE pk_history = ? AND componentid = ? "
                     + "AND COALESCE(dr, 0) = 0";
-    private static final String PUBLISHED_APP_SQL =
+
+    /**
+     * NCC 代码定制：点"从已发布应用新增"并选中应用后，读取该应用的名称/模块/组织类型/功能类型/上级菜单，
+     * 用于回填发布弹框表单。与 BmfLcdpReferences.PUBLISHED_APP_SQL 不同：这里是选中后取详情，
+     * 那边是按钮弹出参照列表；两者按 code 或 mdid 命中均已发布应用（apptype=1）。
+     */
+    private static String PUBLISHED_APP_SQL =
             "SELECT a.name, a.own_module, "
                     + "(SELECT c.code FROM sm_appregister c WHERE c.pk_appregister = a.parent_id "
                     + "AND COALESCE(c.dr, 0) = 0), "
                     + "a.orgtypecode, a.funtype, "
                     + "(SELECT CASE WHEN COUNT(DISTINCT m.parentcode) = 1 THEN MIN(m.parentcode) END "
+                    + "FROM sm_appmenuitem m WHERE m.appid = a.pk_appregister AND COALESCE(m.dr, 0) = 0), "
+                    + "(SELECT CASE WHEN COUNT(DISTINCT m.menuitemcode) = 1 THEN MIN(m.menuitemcode) END "
+                    + "FROM sm_appmenuitem m WHERE m.appid = a.pk_appregister AND COALESCE(m.dr, 0) = 0), "
+                    + "(SELECT CASE WHEN COUNT(DISTINCT m.menuitemname) = 1 THEN MIN(m.menuitemname) END "
                     + "FROM sm_appmenuitem m WHERE m.appid = a.pk_appregister AND COALESCE(m.dr, 0) = 0) "
                     + "FROM sm_appregister a "
-                    + "WHERE UPPER(a.code) = UPPER(?) AND a.mdid = ? AND a.apptype = 1 "
-                    + "AND COALESCE(a.dr, 0) = 0";
-    private static final String CHECK_CODE_RULE_SQL =
+                    + "WHERE 1=1 and ( a.pk_appregister=? or UPPER(a.code) = UPPER(?) or a.mdid = ? )"
+                    + " AND a.apptype = 1 AND COALESCE(a.dr, 0) = 0 ";
+
+    /**
+     * NCC 发布前校验：勾选"编码规则"后检查目标库 pub_bcr_nbcr 是否已有同编码规则，避免重复发布。
+     */
+    private static String CHECK_CODE_RULE_SQL =
             "SELECT pk_nbcr FROM pub_bcr_nbcr WHERE UPPER(code) = UPPER(?) AND COALESCE(dr, 0) = 0";
 
+    /**
+     * NCC 发布前校验：勾选"业务流"后检查 bd_billtype 单据类型是否已配置为审批/业务流单据。
+     */
     private static String checkBusinessFlowSql(boolean registered) {
         return "SELECT COUNT(*) FROM bd_billtype WHERE pk_billtypecode = ? AND component = ? "
                 + "AND isapprovebill = 'Y' AND COALESCE(dr, 0) = 0"
                 + (registered ? " AND isbizflowbill = 'Y'" : "");
     }
 
-    private static final String PARENT_MENU_LOCATION_SQL =
+    /**
+     * NCC 发布前校验：发布时按"上级菜单"字段编码定位唯一 pk_menu，供生成的 INSERT 写 parent_id。
+     */
+    private static String PARENT_MENU_LOCATION_SQL =
             "SELECT m.pk_menu FROM sm_appmenuitem m WHERE m.menuitemcode = ? AND COALESCE(m.dr, 0) = 0 "
                     + "AND (EXISTS (SELECT 1 FROM sm_appmenureg r WHERE r.pk_menu = m.pk_menu "
                     + "AND r.isdefault = 'Y' AND COALESCE(r.dr, 0) = 0) "
                     + "OR NOT EXISTS (SELECT 1 FROM sm_appmenuitem p JOIN sm_appmenureg r ON r.pk_menu = p.pk_menu "
                     + "WHERE p.menuitemcode = m.menuitemcode AND COALESCE(p.dr, 0) = 0 "
                     + "AND r.isdefault = 'Y' AND COALESCE(r.dr, 0) = 0))";
-    private static final String USERDEF_CATEGORY_SQL =
+    /**
+     * NCC 发布前校验：勾选"自定义项"后核对"用户定义属性组分类"编码在目标库是否存在且为顶层规则。
+     */
+    private static String USERDEF_CATEGORY_SQL =
             "SELECT pk_userdefrule FROM bd_userdefrule "
                     + "WHERE pk_userdefrule = ? AND parent_id IS NULL AND COALESCE(dr, 0) = 0";
-    private static final String USERDEF_ENTITY_SQL =
+    /**
+     * NCC 发布前校验：勾选"自定义项"后检查实体是否已注册自定义项规则，已有则要求保留原配置。
+     */
+    private static String USERDEF_ENTITY_SQL =
             "SELECT pk_userdefrule FROM bd_userdefruleref WHERE refclass = ? AND COALESCE(dr, 0) = 0";
 
     private BmfLcdpPublish() {
@@ -131,7 +173,8 @@ final class BmfLcdpPublish {
             List<History> result = new ArrayList<>();
             for (Path path : directories.sorted(Comparator.reverseOrder()).collect(Collectors.toList())) {
                 // 兼容新的 年_月_日_时_分_秒 目录名与旧版 14 位时间戳。
-                if (!path.getFileName().toString().matches("[0-9]{4}_[0-9]{2}_[0-9]{2}_[0-9]{2}_[0-9]{2}_[0-9]{2}|[0-9]{14}")
+                if (!path.getFileName().toString().matches("[0-9]{4}_[0-9]{2}_[0-9]{2}_[0-9]{2}_[0-9]{2}_[0-9]{2}|[0" +
+                        "-9]{14}")
                         || !Files.isRegularFile(path.resolve(RECORD))) {
                     continue;
                 }
@@ -147,16 +190,19 @@ final class BmfLcdpPublish {
                 var settings = new BmfLcdpPlan.Settings(kind,
                         BmfLcdpPlan.Layout.valueOf(properties.getProperty("layout")),
                         properties.getProperty("module"), properties.getProperty("code"), properties.getProperty(
-                                "name"),
+                        "name"),
                         properties.getProperty("javaPackage"), properties.getProperty("codeField"),
                         properties.getProperty("nameField"), properties.getProperty("parentField"),
                         flag(properties, "front"), flag(properties, "java"), flag(properties, "vo"),
                         flag(properties, "metadata"), flag(properties, "ddl"), properties.getProperty("moduleCode", ""),
                         properties.getProperty("appCategory", ""), properties.getProperty("orgType", ""),
                         properties.getProperty("menuParent", ""), properties.getProperty("billType", ""),
-                        new BmfLcdpPlan.PcOptions(BmfLcdpPlan.FunctionType.valueOf(properties.getProperty("functionType",
-                                "BUSINESS")), properties.getProperty("menuCode", ""), properties.getProperty("menuName", ""),
-                                flag(properties, "attachments"), flag(properties, "printing"), flag(properties, "listDetails"),
+                        new BmfLcdpPlan.PcOptions(BmfLcdpPlan.FunctionType.valueOf(properties.getProperty(
+                                "functionType",
+                                "BUSINESS")), properties.getProperty("menuCode", ""), properties.getProperty(
+                                "menuName", ""),
+                                flag(properties, "attachments"), flag(properties, "printing"), flag(properties,
+                                "listDetails"),
                                 flag(properties, "embeddedReports"), flag(properties, "approvalFlow"),
                                 properties.containsKey("archiveReference")
                                         ? BmfLcdpPlan.Layout.valueOf(properties.getProperty("archiveReference")) : null,
@@ -240,6 +286,8 @@ final class BmfLcdpPublish {
                     throw new SQLException("发布记录已被移除，请刷新列表");
                 }
                 Object raw = rows.getObject(1);
+                trace("读取官方发布历史 " + id + " / " + component
+                        + "：history_data 类型=" + (raw == null ? "NULL" : raw.getClass().getName()));
                 if (raw instanceof Blob) {
                     Blob blob = (Blob) raw;
                     try {
@@ -267,6 +315,8 @@ final class BmfLcdpPublish {
         final String orgType;
         final BmfLcdpPlan.FunctionType functionType;
         final String menuParent;
+        final String menuCode;
+        final String menuName;
 
         PublishedApplication(java.sql.ResultSet row) throws SQLException {
             name = row.getString(1);
@@ -280,6 +330,8 @@ final class BmfLcdpPublish {
             }
             functionType = types[type];
             menuParent = row.getString(6);
+            menuCode = row.getString(7);
+            menuName = row.getString(8);
         }
     }
 
@@ -288,7 +340,9 @@ final class BmfLcdpPublish {
         try (var query = connection.prepareStatement(PUBLISHED_APP_SQL)) {
             query.setQueryTimeout(20);
             query.setString(1, code);
-            query.setString(2, component);
+            query.setString(2, code);
+            query.setString(3, component);
+
             try (var rows = query.executeQuery()) {
                 if (!rows.next()) {
                     throw new SQLException("当前 BMF 下找不到已发布应用：" + code);
@@ -302,16 +356,17 @@ final class BmfLcdpPublish {
         }
     }
 
+    /** 仅用 JDK 日志，避免在无 IDEA 上下文（单元测试）里触发 LogUtil 的空指针。 */
+    private static void trace(String message) {
+        java.util.logging.Logger.getLogger(BmfLcdpPublish.class.getName()).fine(message);
+    }
+
     static String formatDesktopHistory(Object value) throws SQLException {
         String json;
         if (value instanceof byte[]) {
             byte[] bytes = (byte[]) value;
             historyLength(bytes.length);
-            try {
-                json = StandardCharsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString();
-            } catch (java.nio.charset.CharacterCodingException error) {
-                throw new SQLException("当前历史记录的 BLOB 不是 UTF-8 文本", error);
-            }
+            json = decodeHistoryText(bytes);
         } else if (value instanceof String) {
             json = (String) value;
             historyLength(json.length());
@@ -330,6 +385,140 @@ final class BmfLcdpPublish {
         } catch (com.alibaba.fastjson.JSONException error) {
             throw new SQLException("当前历史记录不是可读取的 PC 代码定制 JSON", error);
         }
+    }
+
+    /**
+     * 把 cfy_history.history_data 的 BLOB 字节解成文本。
+     *
+     * <p>官方后端用 fastjson 把表单 JSON 序列化成字符串后交给 BaseDAO 写 BLOB，
+     * 在中文环境里驱动常按平台默认编码（GBK）落库，所以不能只按 UTF-8 解。
+     * 这里按 UTF-8 → GBK → ISO-8859-1 依次尝试，用"是否像一段 JSON"挑选正确结果；
+     * ISO-8859-1 一定能解码任意字节，仅作为最后兜底，让后续 JSON 报错能带出原始内容。</p>
+     */
+    private static String decodeHistoryText(byte[] bytes) throws SQLException {
+        if (bytes.length >= 2) {
+            int b0 = bytes[0] & 0xFF;
+            int b1 = bytes[1] & 0xFF;
+            if (b0 == 0xFE && b1 == 0xFF) {
+                return new String(bytes, StandardCharsets.UTF_16BE);
+            }
+            if (b0 == 0xFF && b1 == 0xFE) {
+                return new String(bytes, StandardCharsets.UTF_16LE);
+            }
+            if (b0 == 0xAC && b1 == 0xED) {
+                return deserializeHistoryText(bytes);
+            }
+        }
+
+        java.nio.charset.Charset[] candidates = {
+                StandardCharsets.UTF_8,
+                java.nio.charset.Charset.forName("GBK"),
+                StandardCharsets.ISO_8859_1
+        };
+        String fallback = null;
+        // 先按"解码后再用同一编码编回原字节"挑选：只有真实编码才能往返一致，
+        // 避免 GBK 字节被 UTF-8 误读成合法但乱码的 JSON（反之亦然）。
+        for (java.nio.charset.Charset charset : candidates) {
+            try {
+                String text = charset.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString();
+                if (!looksLikeHistoryJson(text)) continue;
+                if (java.util.Arrays.equals(text.getBytes(charset), bytes)) {
+                    trace("官方发布历史 BLOB 解码成功（往返一致），编码=" + charset.name()
+                            + "，字节数=" + bytes.length);
+                    return text;
+                }
+                if (fallback == null) {
+                    fallback = text;
+                }
+            } catch (java.nio.charset.CharacterCodingException ignored) {
+                // 换下一种编码继续尝试
+            }
+        }
+        if (fallback != null) {
+            StringBuilder hex = new StringBuilder();
+            for (int i = 0; i < Math.min(16, bytes.length); i++) {
+                hex.append(String.format("%02X ", bytes[i]));
+            }
+            trace("官方发布历史 BLOB 未识别编码，字节数=" + bytes.length
+                    + "，前16字节=" + hex + "，前缀=" + fallback.substring(0, Math.min(64, fallback.length())));
+            return fallback;
+        }
+        throw new SQLException("当前历史记录的 BLOB 不是可识别的文本编码，字节数=" + bytes.length);
+    }
+
+    /**
+     * 兼容官方 BaseDAO 把 history_data 以 Java 序列化流写进 BLOB 的情况。
+     *
+     * <p>优先直接 readObject：若流里就是 JSON 字符串则原样返回；若是非 String 对象
+     * （例如 Map/BuilderParam），转成 JSON。反序列化因缺类失败时，退而扫描流中的
+     * TC_STRING / TC_LONGSTRING 记录，把里面像 JSON 的文本捞出来。</p>
+     */
+    private static String deserializeHistoryText(byte[] bytes) throws SQLException {
+        try (java.io.ObjectInputStream in = new java.io.ObjectInputStream(
+                new java.io.ByteArrayInputStream(bytes))) {
+            Object value = in.readObject();
+            if (value instanceof String) {
+                trace("官方发布历史 BLOB 反序列化得到 String，长度=" + ((String) value).length());
+                return (String) value;
+            }
+            if (value instanceof byte[]) {
+                return decodeHistoryText((byte[]) value);
+            }
+            if (value instanceof Map || value instanceof Collection) {
+                return JSON.toJSONString(value);
+            }
+            if (value != null) {
+                trace("官方发布历史 BLOB 反序列化得到 " + value.getClass().getName());
+                return JSON.toJSONString(value);
+            }
+        } catch (ClassNotFoundException | IOException ignored) {
+            // 缺少官方类时走下面的流扫描兜底
+        }
+        String scanned = scanSerializedStrings(bytes);
+        if (scanned != null) {
+            trace("官方发布历史 BLOB 从序列化流中扫描到 JSON 文本");
+            return scanned;
+        }
+        throw new SQLException("当前历史记录的 BLOB 是 Java 序列化数据，且未找到可读取的 JSON 文本");
+    }
+
+    /** 扫描 Java 序列化流里的字符串记录（TC_STRING=0x74 / TC_LONGSTRING=0x7c），取第一个像 JSON 的。 */
+    private static String scanSerializedStrings(byte[] bytes) {
+        for (int i = 0; i + 3 < bytes.length; i++) {
+            int tag = bytes[i] & 0xFF;
+            if (tag != 0x74 && tag != 0x7C) continue;
+            try {
+                java.io.DataInputStream in = new java.io.DataInputStream(
+                        new java.io.ByteArrayInputStream(bytes, i + 1, bytes.length - i - 1));
+                String text = tag == 0x74 ? in.readUTF() : readLongUtf(in);
+                if (looksLikeHistoryJson(text)) {
+                    return text;
+                }
+            } catch (IOException ignored) {
+                // 当前位置不是合法字符串记录，继续往后扫
+            }
+        }
+        return null;
+    }
+
+    private static String readLongUtf(java.io.DataInputStream in) throws IOException {
+        long length = in.readLong();
+        if (length < 0 || length > 8L * 1024 * 1024) {
+            throw new IOException("非法的长字符串长度");
+        }
+        byte[] raw = new byte[(int) length];
+        in.readFully(raw);
+        return new String(raw, StandardCharsets.UTF_8);
+    }
+
+    private static boolean looksLikeHistoryJson(String text) {
+        if (text == null) return false;
+        String trimmed = text.trim();
+        if (trimmed.startsWith("\uFEFF")) {
+            trimmed = trimmed.substring(1).trim();
+        }
+        return (trimmed.startsWith("{") && trimmed.endsWith("}"))
+                || (trimmed.startsWith("[") && trimmed.endsWith("]"));
     }
 
     private static int historyLength(long size) throws SQLException {
@@ -400,7 +589,8 @@ final class BmfLcdpPublish {
             if (plan.businessFlow != null) {
                 // Update the platform bill type in place. It may already be used by other application nodes.
                 result.add(new Registration("bd_billtype", null, List.of(BmfLcdpTemplates.render("business-flow.sql",
-                        Map.of("billType", literal(plan, settings.billType()), "component", literal(plan, plan.componentName)))
+                                Map.of("billType", literal(plan, settings.billType()), "component", literal(plan,
+                                        plan.componentName)))
                         .stripTrailing())));
             }
             return result;
@@ -415,7 +605,9 @@ final class BmfLcdpPublish {
         return List.of();
     }
 
-    /** reference type：0 表型、1 树型、2 树表型，与官方参照配置卡片一致。 */
+    /**
+     * reference type：0 表型、1 树型、2 树表型，与官方参照配置卡片一致。
+     */
     private static int referenceType(BmfLcdpPlan plan) {
         switch (plan.settings.layout()) {
             case TREE_CARD:
@@ -500,7 +692,9 @@ final class BmfLcdpPublish {
         return result;
     }
 
-    /** CONFIG_JSON 是 BLOB：按方言把 JSON 文本转换为可写库的二进制字面量。 */
+    /**
+     * CONFIG_JSON 是 BLOB：按方言把 JSON 文本转换为可写库的二进制字面量。
+     */
     private static String blobLiteral(BmfLcdpPlan plan, String json) {
         byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
         if (bytes.length > 1900 && (plan.dialect == BmfDdlDialect.ORACLE || plan.dialect == BmfDdlDialect.DM)) {
@@ -556,7 +750,9 @@ final class BmfLcdpPublish {
         return values;
     }
 
-    /** appclass 值（code）→ sm_appregister.pk_appregister，供 parent_id 在 SQL 执行期解析。 */
+    /**
+     * appclass 值（code）→ sm_appregister.pk_appregister，供 parent_id 在 SQL 执行期解析。
+     */
     private static String appCategoryPk(BmfLcdpPlan plan, String code) {
         return "(SELECT MIN(p.pk_appregister) FROM sm_appregister p WHERE p.code = " + literal(plan, code)
                 + " AND p.apptype NOT IN (1, 2) AND COALESCE(p.dr, 0) = 0)";
@@ -581,7 +777,8 @@ final class BmfLcdpPublish {
         for (var button : BmfLcdpPcPages.buttons(settings).entrySet()) {
             result.add(upsert(plan, "sm_appbutnregister", "pk_btn", recordId(plan, "button/" + button.getKey()), Map.of(
                     "appid", literal(plan, id), "pagecode", literal(plan, BmfLcdpSources.pageCode(plan)),
-                    "btnarea", "'common'", "btncode", literal(plan, button.getKey()), "btnname", literal(plan, button.getValue()),
+                    "btnarea", "'common'", "btncode", literal(plan, button.getKey()), "btnname", literal(plan,
+                            button.getValue()),
                     "btnorder", Integer.toString(++order), "btncolor", "'button_secondary'", "btntype", "'general_btn'",
                     "isenable", "'Y'", "iskeyfunc", "'N'")));
         }
@@ -594,7 +791,8 @@ final class BmfLcdpPublish {
                     "appcode", literal(plan, settings.code()), "appid", literal(plan, id),
                     "menuitemcode", literal(plan, menuCode), "menuitemname", literal(plan, menuName),
                     "parentcode", parent,
-                    "pk_menu", "(" + BmfLcdpTemplates.render("parent-menu-location.sql", Map.of("code", parent)).strip() + ")")));
+                    "pk_menu",
+                    "(" + BmfLcdpTemplates.render("parent-menu-location.sql", Map.of("code", parent)).strip() + ")")));
         }
         return result;
     }
@@ -610,7 +808,8 @@ final class BmfLcdpPublish {
                 "appcode", literal(plan, plan.settings.code()), "clazz", literal(plan,
                         card && !plan.aggregateClass.isBlank() ? plan.aggregateClass : plan.head.voClass()),
                 "code", page, "pagecode", page, "headcode", literal(plan, card ? form : list),
-                "isdefault", "'Y'", "parentid", "'root'", "templatelevel", "1", "name", literal(plan, plan.settings.name()))));
+                "isdefault", "'Y'", "parentid", "'root'", "templatelevel", "1", "name", literal(plan,
+                        plan.settings.name()))));
         int position = 1;
         if (layout != BmfLcdpPlan.Layout.TREE_CARD) {
             addPageArea(plan, statements, template, plan.head, list, false, position++);
@@ -664,7 +863,8 @@ final class BmfLcdpPublish {
             statements.add(upsert(plan, "bd_userdefrule", "pk_userdefrule", rule, Map.of(
                     "code", literal(plan, entity.area()), "name", literal(plan, entity.label), "ruletype", "0",
                     "itemcount", Long.toString(count), "parent_id", literal(plan, plan.settings.pc.userDefCategory))));
-            statements.add(upsert(plan, "bd_userdefruleref", "pk_userdefruleref", stableId("userdef-reference/" + entity.id),
+            statements.add(upsert(plan, "bd_userdefruleref", "pk_userdefruleref",
+                    stableId("userdef-reference/" + entity.id),
                     Map.of("pk_userdefrule", literal(plan, rule), "refclass", literal(plan, entity.id))));
         }
         return statements;
@@ -675,7 +875,8 @@ final class BmfLcdpPublish {
         String area = recordId(plan, "page-area/" + code);
         statements.add(upsert(plan, "pub_area", "pk_area", area, Map.of(
                 "templetid", literal(plan, template), "code", literal(plan, code), "name", literal(plan, entity.label),
-                "clazz", literal(plan, entity.voClass()), "metaid", literal(plan, entity.id), "metaname", literal(plan, entity.label),
+                "clazz", literal(plan, entity.voClass()), "metaid", literal(plan, entity.id), "metaname",
+                literal(plan, entity.label),
                 "metaspace", literal(plan, plan.settings.module() + "." + entity.area()), "areatype", form ? "1" : "2",
                 "areastatus", "'browse'", "position", Integer.toString(position))));
         int index = 0;
@@ -712,7 +913,8 @@ final class BmfLcdpPublish {
                     datatype = field.primary ? "51" : "1";
                     widget = "input";
             }
-            boolean system = field.primary || Set.of("ts", "dr", "pk_group", "creator", "modifier", "creationtime", "modifiedtime")
+            boolean system = field.primary || Set.of("ts", "dr", "pk_group", "creator", "modifier", "creationtime",
+                            "modifiedtime")
                     .contains(field.code.toLowerCase(Locale.ROOT));
             Map<String, String> values = new LinkedHashMap<>();
             values.put("areaid", literal(plan, area));
@@ -731,9 +933,12 @@ final class BmfLcdpPublish {
                     recordId(plan, "page-field/" + code + "/" + field.code), values));
         }
         if (!entity.hasField("ts")) {
-            statements.add(upsert(plan, "pub_form_property", "pk_form_property", recordId(plan, "page-field/" + code + "/ts"),
-                    Map.of("areaid", literal(plan, area), "classid", literal(plan, entity.id), "code", "'ts'", "metapath", "'ts'",
-                            "label", literal(plan, "时间戳"), "itemtype", "'input'", "datatype", "1", "position", Integer.toString(++index),
+            statements.add(upsert(plan, "pub_form_property", "pk_form_property", recordId(plan,
+                            "page-field/" + code + "/ts"),
+                    Map.of("areaid", literal(plan, area), "classid", literal(plan, entity.id), "code", "'ts'",
+                            "metapath", "'ts'",
+                            "label", literal(plan, "时间戳"), "itemtype", "'input'", "datatype", "1", "position",
+                            Integer.toString(++index),
                             "disabled", "'Y'", "visible", "'N'")));
         }
     }
@@ -753,7 +958,7 @@ final class BmfLcdpPublish {
                         Map.of("table", table, "assignments", assignment, "key", key)).stripTrailing(),
                 CodeTemplates.render(prefix + insert, Map.of("table", table, "key", key,
                         "columns", idColumn + ", " + String.join(", ", values.keySet()),
-                        "values", literal(plan, id) + ", " + String.join(", ", values.values()))) .stripTrailing()));
+                        "values", literal(plan, id) + ", " + String.join(", ", values.values()))).stripTrailing()));
     }
 
     private static final class Registration {
@@ -799,6 +1004,12 @@ final class BmfLcdpPublish {
 
     static Path publish(Path module, Path frontend, BmfLcdpPlan plan, NCDataSourceVO source, boolean overwrite,
                         boolean backup, boolean clearRegistration, ProgressIndicator indicator) throws Exception {
+        return publish(module, frontend, plan, source, overwrite, backup, clearRegistration, indicator, null);
+    }
+
+    static Path publish(Path module, Path frontend, BmfLcdpPlan plan, NCDataSourceVO source, boolean overwrite,
+                        boolean backup, boolean clearRegistration, ProgressIndicator indicator, String backupSuffix)
+            throws Exception {
         Path root = module.toRealPath();
         Path frontRoot = frontend.toRealPath();
         validateOutputs(root, frontRoot, plan.files);
@@ -846,7 +1057,8 @@ final class BmfLcdpPublish {
                     stage = "备份受影响表";
                     indicator.setText(stage);
                     DatabaseTableBackup.copy(connection, actual.databaseDialect(),
-                            registrations.stream().map(row -> row.table).collect(java.util.stream.Collectors.toList()), backups, indicator);
+                            registrations.stream().map(row -> row.table).collect(java.util.stream.Collectors.toList()),
+                            backups, indicator, backupSuffix);
                     Files.write(script.resolve("00-backups.txt"), backups, StandardCharsets.UTF_8);
                 }
                 if (plan.ddl != null) {
@@ -872,14 +1084,20 @@ final class BmfLcdpPublish {
                             indicator.checkCanceled();
                             statement.executeUpdate(sql);
                         }
-                    if (plan.businessFlow != null) {
-                        checkBusinessFlow(connection, plan, true);
-                    }
+                        if (plan.businessFlow != null) {
+                            checkBusinessFlow(connection, plan, true);
+                        }
                         connection.commit();
                     } catch (Exception error) {
+                        error.printStackTrace();
+                        LogUtil.error(error.toString(), error);
+
                         try {
                             connection.rollback();
                         } catch (SQLException rollback) {
+                            rollback.printStackTrace();
+                            LogUtil.error(rollback.toString(), rollback);
+
                             error.addSuppressed(rollback);
                         }
                         throw error;
@@ -1087,7 +1305,9 @@ final class BmfLcdpPublish {
         }
     }
 
-    /** 脚本目录名（年_月_日_时_分_秒），预览与落盘共用同一格式。 */
+    /**
+     * 脚本目录名（年_月_日_时_分_秒），预览与落盘共用同一格式。
+     */
     static String scriptStamp(LocalDateTime time) {
         return STAMP.format(time);
     }

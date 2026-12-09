@@ -1,5 +1,6 @@
 package com.air.nc5dev.editor.bmf.publish.ncc;
 
+import com.air.nc5dev.util.idea.LogUtil;
 import com.air.nc5dev.vo.NCDataSourceVO;
 import com.intellij.openapi.progress.ProgressIndicator;
 import com.intellij.openapi.progress.Task;
@@ -14,20 +15,16 @@ import com.intellij.ui.table.JBTable;
 import com.intellij.util.ui.JBUI;
 import org.jetbrains.annotations.NotNull;
 
-import javax.swing.JButton;
-import javax.swing.JComponent;
-import javax.swing.JPanel;
-import javax.swing.ListSelectionModel;
-import javax.swing.Timer;
+import javax.swing.*;
 import javax.swing.event.DocumentEvent;
 import javax.swing.table.AbstractTableModel;
-import java.awt.BorderLayout;
+import java.awt.*;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.util.List;
 
 final class BmfLcdpReferencePicker extends DialogWrapper {
-    private static final String[] COLUMNS = {"编码", "名称", "位置"};
+    private static final String[] COLUMNS = {"编码", "名称", "位置", "实体"};
     private final Project project;
     private final NCDataSourceVO source;
     private final BmfLcdpReferences.Kind kind;
@@ -121,7 +118,8 @@ final class BmfLcdpReferencePicker extends DialogWrapper {
         table.setAutoCreateRowSorter(true);
         table.getColumnModel().getColumn(0).setPreferredWidth(140);
         table.getColumnModel().getColumn(1).setPreferredWidth(230);
-        table.getColumnModel().getColumn(2).setPreferredWidth(300);
+        table.getColumnModel().getColumn(2).setPreferredWidth(100);
+        //  table.getColumnModel().getColumn(3).setPreferredWidth(300);
         table.getSelectionModel().addListSelectionListener(event -> getOKAction().setEnabled(selection() != null));
         table.addMouseListener(new MouseAdapter() {
             @Override
@@ -168,6 +166,9 @@ final class BmfLcdpReferencePicker extends DialogWrapper {
                 try (var connection = BmfLcdpPublish.connect(source)) {
                     loaded = BmfLcdpReferences.load(connection, kind, component);
                 } catch (java.sql.SQLException error) {
+                    error.printStackTrace();
+                    LogUtil.error(error.toString(), error);
+
                     throw new IllegalStateException(error.getMessage(), error);
                 }
             }

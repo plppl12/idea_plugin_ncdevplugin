@@ -2,9 +2,9 @@ package com.air.nc5dev.editor.bmf.publish.metadata;
 
 import com.air.nc5dev.editor.bmf.canvas.BmfCanvasDocument;
 import com.air.nc5dev.editor.bmf.ddl.BmfDdlDialect;
-
 import com.air.nc5dev.editor.database.DatabaseDialect;
 import com.air.nc5dev.util.BmfUtil;
+import com.air.nc5dev.util.idea.LogUtil;
 import com.air.nc5dev.util.meta.BmfValidationUtil;
 import com.intellij.openapi.progress.ProgressIndicator;
 import com.intellij.openapi.util.io.FileUtil;
@@ -22,14 +22,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.SQLException;
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.List;
-import java.util.Map;
-import java.util.Set;
-import java.util.zip.ZipFile;
+import java.util.*;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import java.util.zip.ZipFile;
 
 /**
  * 使用用户安装的 2021.11 MDP 发布服务生成计划，不在预览时提交数据库。
@@ -114,7 +110,8 @@ public final class BmfOfficialOperations {
                         serviceClass.getMethod("publishMetaData", List.class, boolean.class)
                                 .invoke(service, List.of(file.toString()), operation == Operation.FORCE);
                     }
-                    return new Prepared(id, BmfCanvasDocument.attr(root, "displayName"), BmfCanvasDocument.attr(root, "version"),
+                    return new Prepared(id, BmfCanvasDocument.attr(root, "displayName"), BmfCanvasDocument.attr(root,
+                            "version"),
                             snapshot, plan, dialect, BmfCanvasDocument.attr(root, "name"));
                 } catch (InvocationTargetException error) {
                     Throwable cause = error.getCause();
@@ -245,7 +242,7 @@ public final class BmfOfficialOperations {
     }
 
     private static List<List<String>> snapshot(Connection connection, DatabaseDialect dialect,
-                                                String id, boolean lock) throws SQLException {
+                                               String id, boolean lock) throws SQLException {
         String sql = "select version, versiontype, industry, ts from " + dialect.tableForRead("md_component", lock)
                 + " where id=? order by versiontype, industry" + dialect.rowLockSuffix(lock);
         try (var statement = connection.prepareStatement(sql)) {
@@ -282,11 +279,15 @@ public final class BmfOfficialOperations {
             plan.script(BmfDdlDialect.from(dialect));
         }
 
-        /** 按目标方言渲染脚本；方言切换只影响脚本头、日期字面量和结束符。 */
+        /**
+         * 按目标方言渲染脚本；方言切换只影响脚本头、日期字面量和结束符。
+         */
         String script(BmfDdlDialect dialect) {
             try {
                 return plan.script(dialect);
             } catch (SQLException error) {
+                error.printStackTrace();
+                LogUtil.error(error.toString(), error);
                 return "-- 无法生成 " + dialect.label() + " 脚本：" + error.getMessage();
             }
         }
@@ -296,14 +297,20 @@ public final class BmfOfficialOperations {
             connection.setAutoCommit(false);
             try {
                 // 确认期间若目标组件有变更，必须重新预览。 Recheck and lock the confirmed component before replay.
-                if (!snapshot.equals(snapshot(connection, dialect, id, true))) throw new SQLException("目标组件已经变化，请重新预览后执行");
+                if (!snapshot.equals(snapshot(connection, dialect, id, true)))
+                    throw new SQLException("目标组件已经变化，请重新预览后执行");
                 plan.execute(connection, indicator);
                 indicator.checkCanceled();
                 connection.commit();
             } catch (Exception | Error error) {
+                error.printStackTrace();
+                LogUtil.error(error.toString(), error);
+
                 try {
                     connection.rollback();
                 } catch (SQLException rollback) {
+                    rollback.printStackTrace();
+                    LogUtil.error(rollback.toString(), rollback);
                     error.addSuppressed(rollback);
                 }
                 throw error;

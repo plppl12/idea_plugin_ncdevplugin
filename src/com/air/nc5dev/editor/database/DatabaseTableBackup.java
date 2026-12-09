@@ -24,8 +24,30 @@ public final class DatabaseTableBackup {
     private DatabaseTableBackup() {
     }
 
+    /** 本次备份默认追加到原表名后的后缀：下划线 + 当前时间戳。 */
+    public static String defaultSuffix() {
+        return "_" + STAMP.format(LocalDateTime.now());
+    }
+
+    /**
+     * 读取保存的后缀。若是上一次自动生成的纯时间戳后缀，则换成当前时间戳，
+     * 保证「本次备份」默认显示本次时间；用户手工改过的后缀原样保留。
+     */
+    public static String freshSuffix(String saved) {
+        if (saved == null || saved.trim().isEmpty() || saved.trim().matches("_?[0-9]{14}(_[0-9]+)?")) {
+            return defaultSuffix();
+        }
+        return saved.trim();
+    }
+
     public static void copy(Connection connection, DatabaseDialect dialect, Collection<String> tables,
                             List<String> completed, ProgressIndicator progress) throws SQLException {
+        copy(connection, dialect, tables, completed, progress, null);
+    }
+
+    /** 使用调用方指定的表名后缀备份；后缀只保留字母、数字和下划线，为空时回退到时间戳后缀。 */
+    public static void copy(Connection connection, DatabaseDialect dialect, Collection<String> tables,
+                            List<String> completed, ProgressIndicator progress, String suffix) throws SQLException {
         if (!connection.getAutoCommit()) {
             throw new SQLException("请在发布事务开始前创建备份表");
         }
@@ -36,7 +58,10 @@ public final class DatabaseTableBackup {
         } else if (dialect == DatabaseDialect.ORACLE && metadata.getDatabaseMajorVersion() < 12) {
             limit = Math.min(limit, 30);
         }
-        String timestamp = STAMP.format(LocalDateTime.now());
+        String stampSuffix = suffix == null ? "" : suffix.trim().replaceAll("[^A-Za-z0-9_]", "");
+        if (stampSuffix.isEmpty()) {
+            stampSuffix = defaultSuffix();
+        }
         int sequence = 0;
         for (String table : new LinkedHashSet<>(tables)) {
             progress.checkCanceled();
@@ -48,7 +73,7 @@ public final class DatabaseTableBackup {
                 if (sequence >= 9999) {
                     throw new SQLException("备份表可用编号已用完：" + table);
                 }
-                backup = name(table, timestamp, ++sequence, limit);
+                backup = name(table, stampSuffix, ++sequence, limit);
             } while (exists(connection, metadata, backup));
             progress.setText2("备份 " + table + " → " + backup);
             String sql = sql(dialect, table, backup);
@@ -63,13 +88,13 @@ public final class DatabaseTableBackup {
         }
     }
 
-    static String name(String original, String timestamp, int sequence, int limit) throws SQLException {
-        String suffix = "_" + timestamp + "_" + sequence;
-        int prefixLength = Math.min(original.length(), limit - suffix.length());
+    static String name(String original, String suffix, int sequence, int limit) throws SQLException {
+        String tail = suffix + "_" + sequence;
+        int prefixLength = Math.min(original.length(), limit - tail.length());
         if (prefixLength < 1) {
             throw new SQLException("数据库限制的表名长度不足以存放备份后缀：" + limit);
         }
-        return original.substring(0, prefixLength) + suffix;
+        return original.substring(0, prefixLength) + tail;
     }
 
     static String sql(DatabaseDialect dialect, String table, String backup) {

@@ -377,17 +377,22 @@ final class BmfLcdpGenerationTest {
                  var sql = connection.createStatement()) {
                 sql.execute("CREATE TABLE sm_appregister (pk_appregister TEXT, code TEXT, name TEXT, own_module TEXT, "
                         + "parent_id TEXT, orgtypecode TEXT, funtype INTEGER, mdid TEXT, apptype INTEGER, dr INTEGER)");
-                sql.execute("CREATE TABLE sm_appmenuitem (appid TEXT, parentcode TEXT, dr INTEGER)");
+                sql.execute("CREATE TABLE sm_appmenuitem (appid TEXT, parentcode TEXT, menuitemcode TEXT, "
+                        + "menuitemname TEXT, dr INTEGER)");
                 sql.execute("INSERT INTO sm_appregister VALUES ('pk', 'DEMO1', '请购单', '3000', 'category', 'org', 1, "
                         + "'component-1', 1, 0)");
-                sql.execute("INSERT INTO sm_appmenuitem VALUES ('pk', 'PARENT01', 0)");
+                sql.execute("INSERT INTO sm_appmenuitem VALUES ('pk', 'PARENT01', 'MENU01', '请购单维护', 0)");
                 var existing = BmfLcdpPublish.publishedApplication(connection, "component-1", "demo1");
                 assertEquals("base application name", "请购单", existing.name);
                 assertEquals("function type", BmfLcdpPlan.FunctionType.MANAGEMENT, existing.functionType);
                 assertEquals("single parent menu", "PARENT01", existing.menuParent);
-                sql.execute("INSERT INTO sm_appmenuitem VALUES ('pk', 'PARENT02', 0)");
+                assertEquals("single menu code", "MENU01", existing.menuCode);
+                assertEquals("single menu name", "请购单维护", existing.menuName);
+                sql.execute("INSERT INTO sm_appmenuitem VALUES ('pk', 'PARENT02', 'MENU02', '请购单列表', 0)");
                 assertEquals("multiple parents leave the choice blank", null,
                         BmfLcdpPublish.publishedApplication(connection, "component-1", "demo1").menuParent);
+                assertEquals("multiple menus leave code blank", null,
+                        BmfLcdpPublish.publishedApplication(connection, "component-1", "demo1").menuCode);
             }
         });
         run("Configuration references search by code, name and path and select from the default menu", () -> {

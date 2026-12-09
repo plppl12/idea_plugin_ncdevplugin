@@ -6,6 +6,8 @@ import com.intellij.util.ui.JBUI;
 
 import javax.swing.JButton;
 import javax.swing.JPanel;
+import javax.swing.event.DocumentEvent;
+import javax.swing.event.DocumentListener;
 import java.awt.BorderLayout;
 import java.util.List;
 import java.util.function.Consumer;
@@ -22,6 +24,11 @@ public final class PickerField extends JPanel {
     private final Consumer<PickerItem> onSelected;
     private final TextFieldWithBrowseButton input;
     private final JButton clear;
+    /**
+     * 编码模式：文本框允许手工输入，选中参照后框内显示并回写编码（key）而不是名称（label）。
+     * 普通参照字段保持只读、显示名称、回写编码的原行为，互不影响。
+     */
+    private final boolean codeMode;
     private String key;
 
     /** Creates a single-selection field with no selection callback. */
@@ -32,17 +39,29 @@ public final class PickerField extends JPanel {
     /** Creates a field and notifies the callback after a successful selection. */
     public PickerField(Project project, String title, List<PickerItem> items, Mode mode,
                        Consumer<PickerItem> onSelected) {
+        this(project, title, items, mode, onSelected, false);
+    }
+
+    /** Creates an editable code field whose displayed and persisted value is the item key. */
+    public PickerField(Project project, String title, List<PickerItem> items, Mode mode, boolean codeMode) {
+        this(project, title, items, mode, null, codeMode);
+    }
+
+    /** Creates a field with an optional selection callback and an optional code mode. */
+    public PickerField(Project project, String title, List<PickerItem> items, Mode mode,
+                       Consumer<PickerItem> onSelected, boolean codeMode) {
         super(new BorderLayout(JBUI.scale(4), 0));
         this.project = project;
         this.title = title == null ? "选择" : title;
         this.items = SearchPickers.fromItems(items);
         this.mode = mode == null ? Mode.TABLE : mode;
         this.onSelected = onSelected;
+        this.codeMode = codeMode;
         this.key = "";
         this.input = new TextFieldWithBrowseButton();
         this.clear = new JButton("清空");
         input.getTextField().setColumns(24);
-        input.getTextField().setEditable(false);
+        input.getTextField().setEditable(codeMode);
         clear.setEnabled(false);
         add(input, BorderLayout.CENTER);
         add(clear, BorderLayout.EAST);
@@ -50,6 +69,29 @@ public final class PickerField extends JPanel {
         clear.addActionListener(event -> {
             setValue("", "");
         });
+        if (codeMode) {
+            // 手工输入编码时同步「清空」按钮可用状态。
+            input.getTextField().getDocument().addDocumentListener(new DocumentListener() {
+                @Override
+                public void insertUpdate(DocumentEvent event) {
+                    updateClear();
+                }
+
+                @Override
+                public void removeUpdate(DocumentEvent event) {
+                    updateClear();
+                }
+
+                @Override
+                public void changedUpdate(DocumentEvent event) {
+                    updateClear();
+                }
+
+                private void updateClear() {
+                    clear.setEnabled(input.getTextField().isEnabled() && !currentText().isEmpty());
+                }
+            });
+        }
     }
 
     private void browse() {
@@ -82,9 +124,9 @@ public final class PickerField extends JPanel {
         return result;
     }
 
-    /** Returns the persisted value (PickerItem.key). */
+    /** Returns the persisted value: the editable text in code mode, otherwise PickerItem.key. */
     public String getKey() {
-        return key;
+        return codeMode ? currentText() : key;
     }
 
     /** Backward-compatible text setter: resolves a known key to its label. */
@@ -99,10 +141,10 @@ public final class PickerField extends JPanel {
         setValue(next, next);
     }
 
-    /** Sets the persisted key and its displayed label. */
+    /** Sets the persisted key and its displayed label (code mode displays and persists the key). */
     public void setValue(String value, String label) {
         this.key = value == null ? "" : value;
-        String shown = label == null || label.trim().isEmpty() ? this.key : label;
+        String shown = codeMode || label == null || label.trim().isEmpty() ? this.key : label;
         input.setText(shown);
         input.setToolTipText(shown);
         clear.setEnabled(!this.key.isEmpty());
@@ -113,11 +155,21 @@ public final class PickerField extends JPanel {
         setValue("", "");
     }
 
+    /** Registers a listener on the underlying text document (used for derived-field syncing). */
+    public void addTextChangeListener(DocumentListener listener) {
+        input.getTextField().getDocument().addDocumentListener(listener);
+    }
+
     @Override
     public void setEnabled(boolean enabled) {
         super.setEnabled(enabled);
         input.setEnabled(enabled);
-        clear.setEnabled(enabled && !key.isEmpty());
+        clear.setEnabled(enabled && !(codeMode ? currentText().isEmpty() : key.isEmpty()));
+    }
+
+    private String currentText() {
+        String text = input.getText();
+        return text == null ? "" : text.trim();
     }
 
     /** Tiny holder to keep the browse callback side-effect free. */
