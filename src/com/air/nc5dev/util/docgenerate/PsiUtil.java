@@ -171,7 +171,7 @@ public class PsiUtil {
             return;
         }
 
-        final Template template = template();
+        final Template template = template(project);
         WriteCommandAction.writeCommandAction(project, file)
                 .withGlobalUndo()
                 .run(() -> {
@@ -185,9 +185,9 @@ public class PsiUtil {
     }
 
     @Nullable
-    private static Template template() {
+    private static Template template(Project project) {
         try {
-            TemplatePersistentConfiguration configuration = TemplatePersistentConfiguration.getInstance();
+            TemplatePersistentConfiguration configuration = TemplatePersistentConfiguration.getInstance(project);
             if (configuration != null && configuration.getTemplate() != null) {
                 return configuration.getTemplate();
             }

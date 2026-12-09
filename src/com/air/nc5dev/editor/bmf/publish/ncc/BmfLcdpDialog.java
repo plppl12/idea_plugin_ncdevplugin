@@ -4,6 +4,8 @@ import com.air.nc5dev.editor.bmf.canvas.BmfCanvasDocument;
 import com.air.nc5dev.editor.bmf.ddl.BmfDdlDialect;
 import com.air.nc5dev.editor.bmf.generation.BmfCanvasCodeGeneration;
 import com.air.nc5dev.editor.bmf.generation.BmfJavaOutput;
+import com.air.nc5dev.editor.bmf.publish.LoggingProgressIndicator;
+import com.air.nc5dev.editor.bmf.publish.PublishLogDialog;
 import com.air.nc5dev.editor.common.PickerItem;
 import com.air.nc5dev.editor.common.SearchTablePickerDialog;
 import com.air.nc5dev.editor.common.SearchTreePickerDialog;
@@ -104,12 +106,25 @@ public final class BmfLcdpDialog extends DialogWrapper {
     private final String snapshot;
     private int orgTypeRequest;
     private BmfLcdpPlan plan;
+    /** 发布期间锁主表单，禁止关闭，报错后可原地修改重试。 */
+    private volatile boolean publishing;
+    private PublishLogDialog logDialog;
+    private final VirtualFile file;
+    private final Path root;
+    private final Path frontend;
+    private final Supplier<String> snapshotSupplier;
 
-    private BmfLcdpDialog(Project project, BmfLcdpPlan.Kind kind, String snapshot, Path root) throws Exception {
+    private BmfLcdpDialog(Project project, VirtualFile file, BmfLcdpPlan.Kind kind, String snapshot, Path root,
+                          Path frontend, Supplier<String> current) throws Exception {
         super(project);
+        setModal(false);
         this.project = project;
+        this.file = file;
         this.kind = kind;
         this.snapshot = snapshot;
+        this.root = root;
+        this.frontend = frontend;
+        this.snapshotSupplier = current;
         var preferences = com.intellij.ide.util.PropertiesComponent.getInstance(project);
         String backupKey = "nc.bmf.lcdp.backup." + kind.name();
         String backupSuffixKey = "nc.bmf.lcdp.backupSuffix." + kind.name();
@@ -1205,10 +1220,112 @@ public final class BmfLcdpDialog extends DialogWrapper {
                 throw new IllegalArgumentException("目标 HOME 中找不到业务类型参照所需的 BusitypeSqlBuilder");
             }
             plan = generated;
-            super.doOKAction();
+            // 非模态：不关闭主表单，直接进入发布流程；发布期间锁住，报错可原地重试。
+            startPublish();
         } catch (Exception error) {
             setErrorText(error.getMessage());
         }
+    }
+
+    /** 从主表单当前配置启动发布：留快照、弹日志窗、确认预览并执行。 */
+    private void startPublish() {
+        try {
+            BmfLcdpPlan plan = this.plan;
+            boolean hasSql = plan.ddl != null || !BmfLcdpPublish.registrationSql(plan).isBlank();
+            boolean execute = hasSql && formExecuteSelected();
+            NCDataSourceVO source = execute ? dataSource.source() : null;
+            if (execute && source == null) {
+                parameterError("请配置项目数据源，或取消「直接执行 SQL」", dataSource);
+                return;
+            }
+            if (source != null) {
+                BmfDdlDialect actual = BmfDdlDialect.detect(source.getDatabaseUrl());
+                if (actual != null && actual != plan.dialect) {
+                    parameterError("当前数据源使用 " + actual.label() + "，请调整生成方言", dialect);
+                    return;
+                }
+            }
+            boolean backup = execute && formBackupSelected();
+            String backupSuffix = backupSuffixText();
+            publishing = true;
+            logDialog = new PublishLogDialog(project, label + " · 发布日志");
+            logDialog.start(kind + " · " + (execute ? "发布并执行 SQL" : "生成文件"));
+            logDialog.showLog();
+            Preview preview = new Preview(project, root, frontend, plan, execute, source, backup, backupSuffix);
+            logDialog.append("预览已生成，等待确认");
+            if (!preview.showAndGet()) {
+                publishing = false;
+                logDialog.finish("已取消预览");
+                return;
+            }
+            if (!file.isValid() || !snapshot.equals(snapshotSupplier.get())) {
+                publishing = false;
+                logDialog.finish("BMF 已修改，预览已过期");
+                Messages.showErrorDialog(project, "BMF 已修改，请重新生成预览", kind.toString());
+                return;
+            }
+            boolean overwrite = preview.overwrite.isSelected();
+            boolean clear = execute && preview.clearRegistration.isSelected();
+            runPublish(plan, source, execute, overwrite, backup, clear, backupSuffix);
+        } catch (Throwable error) {
+            publishing = false;
+            if (logDialog != null) logDialog.finish("发布启动失败 · " + error.getMessage());
+            Messages.showErrorDialog(project, error.getMessage(), kind + " · 发布失败");
+        }
+    }
+
+    private boolean formExecuteSelected() { return execute.isSelected(); }
+    private boolean formBackupSelected() { return backup.isSelected(); }
+    private String backupSuffixText() { return backupSuffix.getText().trim(); }
+
+    private void runPublish(BmfLcdpPlan plan, NCDataSourceVO source, boolean execute, boolean overwrite,
+                            boolean backup, boolean clear, String suffix) {
+        new Task.Backgroundable(project, kind + " · 发布", true) {
+            private Path result;
+
+            @Override
+            public void run(@NotNull ProgressIndicator indicator) {
+                try {
+                    logDialog.append(execute ? "开始执行发布 SQL" : "开始生成文件");
+                    ProgressIndicator logged = new LoggingProgressIndicator(indicator, logDialog);
+                    result = BmfLcdpPublish.publish(root, frontend, plan, source, overwrite, backup, clear,
+                            logged, suffix);
+                } catch (Exception error) {
+                    throw new IllegalStateException(error.getMessage(), error);
+                }
+            }
+
+            @Override
+            public void onSuccess() {
+                VirtualFileManager.getInstance().asyncRefresh(null);
+                publishing = false;
+                String done = result + (backup ? " · 已备份受影响表（后缀 " + suffix + "）" : "");
+                logDialog.append("生成完成 · " + done);
+                logDialog.finish("发布完成 · 主表单已解锁，可关闭或再次发布");
+                Messages.showInfoMessage(project, result.toString(), kind + " · 生成完成");
+            }
+
+            @Override
+            public void onCancel() {
+                publishing = false;
+                logDialog.finish("发布已取消");
+            }
+
+            @Override
+            public void onThrowable(@NotNull Throwable error) {
+                publishing = false;
+                logDialog.append("发布失败 · " + error.getMessage());
+                logDialog.finish("发布失败 · 主表单已解锁，可修改后重试");
+                Messages.showErrorDialog(project, error.getMessage(), kind + " · 发布失败");
+            }
+        }.queue();
+    }
+
+    /** 发布期间拦截 ESC / 取消按钮，发布结束后恢复。 */
+    @Override
+    public void doCancelAction() {
+        if (publishing) return;
+        super.doCancelAction();
     }
 
     private void parameterError(String message, JComponent field) {
@@ -1254,58 +1371,9 @@ public final class BmfLcdpDialog extends DialogWrapper {
             Path projectRoot = project.getBasePath() == null ? root : Path.of(project.getBasePath());
             Path frontend = Files.isDirectory(projectRoot.resolve("hotwebs/src")) ? projectRoot.toRealPath() : root;
             String snapshot = current.get();
-            BmfLcdpDialog form = new BmfLcdpDialog(project, kind, snapshot, root);
-            if (!form.showAndGet()) {
-                return;
-            }
-            BmfLcdpPlan plan = form.plan;
-            boolean hasSql = plan.ddl != null || !BmfLcdpPublish.registrationSql(plan).isBlank();
-            boolean execute = hasSql && form.execute.isSelected();
-            NCDataSourceVO source = execute ? form.dataSource.source() : null;
-            if (execute && source == null) {
-                throw new IllegalArgumentException("请配置项目数据源，或取消「直接执行 SQL」");
-            }
-            if (source != null) {
-                BmfDdlDialect actual = BmfDdlDialect.detect(source.getDatabaseUrl());
-                if (actual != null && actual != plan.dialect) {
-                    throw new IllegalArgumentException("当前数据源使用 " + actual.label() + "，请调整生成方言");
-                }
-            }
-            boolean backup = execute && form.backup.isSelected();
-            String backupSuffix = form.backupSuffix.getText().trim();
-            Preview preview = new Preview(project, root, frontend, plan, execute, source, backup, backupSuffix);
-            if (!preview.showAndGet()) {
-                return;
-            }
-            if (!file.isValid() || !snapshot.equals(current.get())) {
-                throw new IllegalArgumentException("BMF 已修改，请重新生成预览");
-            }
-            boolean overwrite = preview.overwrite.isSelected();
-            boolean clear = execute && preview.clearRegistration.isSelected();
-            new Task.Backgroundable(project, kind + " · 发布", true) {
-                private Path result;
-
-                @Override
-                public void run(@NotNull ProgressIndicator indicator) {
-                    try {
-                        result = BmfLcdpPublish.publish(root, frontend, plan, source, overwrite, backup, clear,
-                                indicator, backupSuffix);
-                    } catch (Exception error) {
-                        throw new IllegalStateException(error.getMessage(), error);
-                    }
-                }
-
-                @Override
-                public void onSuccess() {
-                    VirtualFileManager.getInstance().asyncRefresh(null);
-                    Messages.showInfoMessage(project, result.toString(), kind + " · 生成完成");
-                }
-
-                @Override
-                public void onThrowable(@NotNull Throwable error) {
-                    Messages.showErrorDialog(project, error.getMessage(), kind + " · 发布失败");
-                }
-            }.queue();
+            // 非模态：表单保持打开，点「执行发布」后在 doOKAction 里走 startPublish。
+            BmfLcdpDialog form = new BmfLcdpDialog(project, file, kind, snapshot, root, frontend, current);
+            form.show();
         } catch (Exception error) {
             Messages.showErrorDialog(project, error.getMessage(), kind.toString());
         }

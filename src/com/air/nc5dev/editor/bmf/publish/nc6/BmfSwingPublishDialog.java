@@ -2,6 +2,8 @@ package com.air.nc5dev.editor.bmf.publish.nc6;
 
 import com.air.nc5dev.editor.bmf.canvas.BmfCanvasDocument;
 import com.air.nc5dev.editor.bmf.ddl.BmfDdlDialect;
+import com.air.nc5dev.editor.bmf.publish.LoggingProgressIndicator;
+import com.air.nc5dev.editor.bmf.publish.PublishLogDialog;
 import com.air.nc5dev.editor.common.*;
 import com.air.nc5dev.editor.database.DatabaseConnections;
 import com.air.nc5dev.editor.database.DatabaseTableBackup;
@@ -100,8 +102,21 @@ public final class BmfSwingPublishDialog extends DialogWrapper {
      */
     private final List<BmfSwingPublishHistory.History> history;
 
-    private BmfSwingPublishDialog(Project project, VirtualFile file, BmfCanvasDocument model) {
+    /** 发布期间的主表单锁：为 true 时禁止关闭，避免报错后需重新填写全部选项。 */
+    private volatile boolean publishing;
+    /** 发布期间的实时日志窗口（非模态）。 */
+    private PublishLogDialog logDialog;
+    private final VirtualFile file;
+    private final String snapshotForPublish;
+    private final Supplier<String> snapshotSupplier;
+
+    private BmfSwingPublishDialog(Project project, VirtualFile file, BmfCanvasDocument model, String snapshot,
+                                  Supplier<String> snapshotSupplier) {
         super(project);
+        setModal(false);
+        this.file = file;
+        this.snapshotForPublish = snapshot;
+        this.snapshotSupplier = snapshotSupplier;
         this.project = project;
         preferencePrefix = "nc.bmf.swing.publish." + file.getUrl() + ".";
         var main = model.mainEntity();
@@ -825,6 +840,7 @@ public final class BmfSwingPublishDialog extends DialogWrapper {
 
     @Override
     protected void doOKAction() {
+        if (publishing) return;
         try {
             int re = Messages.showYesNoDialog("您是否确定立即执行发布和生成?", "询问", Messages.getQuestionIcon());
             if (re != Messages.OK) {
@@ -844,10 +860,49 @@ public final class BmfSwingPublishDialog extends DialogWrapper {
                 setErrorText("执行注册 SQL 时，方言须与数据源一致 · " + detected, dialects);
                 return;
             }
-            super.doOKAction();
+            // 非模态：不关闭主表单（super.doOKAction），直接进入发布流程。
+            // 发布期间锁住主表单，报错后表单还在，用户改完可再次点「执行发布」。
+            startPublish();
         } catch (IllegalArgumentException error) {
             setErrorText(error.getMessage());
         }
+    }
+
+    /** 从主表单当前填写启动发布：留快照、弹日志窗、生成预览并执行。 */
+    private void startPublish() {
+        try {
+            savePreferences();
+            BmfSwingNodePlan.Request request = request();
+            Path outputDir = Path.of(output.getText().trim()).toAbsolutePath().normalize();
+            saveHistory();
+            NCDataSourceVO selected = (NCDataSourceVO) dataSource.getSelectedItem();
+            BmfDdlDialect dialect = (BmfDdlDialect) dialects.getSelectedItem();
+            publishing = true;
+            logDialog = new PublishLogDialog(project, TITLE + " · 发布日志");
+            logDialog.start("节点 " + request.code + " · " + request.kind + " · " + dialect);
+            logDialog.showLog();
+            prepare(project, file, snapshotForPublish, () -> snapshotSupplier.get(), request, outputDir, dialect,
+                    register.isSelected() ? selected : null,
+                    register.isSelected() && backup.isSelected(), replace.isSelected(),
+                    backupSuffix.getText().trim(), () -> unlock(), logDialog);
+        } catch (Throwable error) {
+            publishing = false;
+            if (logDialog != null) logDialog.finish("启动失败 · " + error.getMessage());
+            report(project, "发布启动失败", error instanceof Exception ? (Exception) error
+                    : new IllegalStateException(error), null);
+        }
+    }
+
+    /** 发布结束：解锁主表单，允许关闭或再次编辑重发。 */
+    private void unlock() {
+        publishing = false;
+    }
+
+    /** 发布期间拦截 ESC / 取消按钮，发布结束后恢复。 */
+    @Override
+    public void doCancelAction() {
+        if (publishing) return;
+        super.doCancelAction();
     }
 
     private BmfSwingNodePlan.Request request() {
@@ -866,20 +921,10 @@ public final class BmfSwingPublishDialog extends DialogWrapper {
     public static void open(Project project, VirtualFile file, String snapshot, Supplier<String> current) {
         try {
             SwingDefaults.install();
-            BmfSwingPublishDialog form = new BmfSwingPublishDialog(project, file, BmfCanvasDocument.read(snapshot));
-            boolean previewRequested = form.showAndGet();
-            form.savePreferences();
-            if (!previewRequested) return;
-            BmfSwingNodePlan.Request request = form.request();
-            Path output = Path.of(form.output.getText().trim()).toAbsolutePath().normalize();
-            // 每次确认发布都留一份本地填写快照，供下次打开时默认载入或手动选择。
-            form.saveHistory();
-            NCDataSourceVO selected = (NCDataSourceVO) form.dataSource.getSelectedItem();
-            BmfDdlDialect dialect = (BmfDdlDialect) form.dialects.getSelectedItem();
-            prepare(project, file, snapshot, current, request, output, dialect, form.register.isSelected() ?
-                            selected : null,
-                    form.register.isSelected() && form.backup.isSelected(), form.replace.isSelected(),
-                    form.backupSuffix.getText().trim());
+            // 非模态：表单保持打开，点「执行发布」后在 doOKAction 里走 startPublish。
+            BmfSwingPublishDialog form = new BmfSwingPublishDialog(project, file,
+                    BmfCanvasDocument.read(snapshot), snapshot, current);
+            form.show();
         } catch (VirtualMachineError | ThreadDeath fatal) {
             throw fatal;
         } catch (Throwable error) {
@@ -903,19 +948,22 @@ public final class BmfSwingPublishDialog extends DialogWrapper {
 
     private static void prepare(Project project, VirtualFile file, String snapshot, Supplier<String> current,
                                 BmfSwingNodePlan.Request request, Path output, BmfDdlDialect dialect,
-                                NCDataSourceVO source, boolean backup, boolean replace, String backupSuffix) {
+                                NCDataSourceVO source, boolean backup, boolean replace, String backupSuffix,
+                                Runnable unlock, PublishLogDialog logDialog) {
         new Task.Backgroundable(project, TITLE + " · 生成预览", true) {
             private BmfSwingNodePlan plan;
 
             @Override
             public void run(@NotNull ProgressIndicator indicator) {
                 try {
+                    logDialog.append("生成预览 · 校验节点配置");
+                    ProgressIndicator logged = new LoggingProgressIndicator(indicator, logDialog);
                     plan = BmfSwingNodePlan.prepare(BmfCanvasDocument.read(snapshot), request, dialect);
                     BmfSwingNodePublish.verifyFiles(plan, output.toRealPath(), replace);
                     if (source != null) {
-                        indicator.setText2("校验目标数据库 · " + dialect);
+                        logged.setText2("校验目标数据库 · " + dialect);
                         try (var connection = DatabaseConnections.connect(source)) {
-                            BmfSwingNodePublish.verifyDatabase(connection, plan, indicator, replace);
+                            BmfSwingNodePublish.verifyDatabase(connection, plan, logged, replace);
                         }
                     }
                 } catch (ProcessCanceledException canceled) {
@@ -929,18 +977,37 @@ public final class BmfSwingPublishDialog extends DialogWrapper {
             public void onSuccess() {
                 String target = source == null ? (dialect == null ? "仅输出文件" : "仅输出文件 · " + dialect)
                         : DatabaseTargetPicker.label(source);
-                if (project.isDisposed() || !file.isValid()) return;
+                if (project.isDisposed() || !file.isValid()) {
+                    unlock.run();
+                    logDialog.finish("已取消（项目或文件已关闭）");
+                    return;
+                }
+                logDialog.append("预览已生成，等待确认");
                 if (!preview(project, plan, output, target, source != null, backup, replace, backupSuffix)
-                        .showAndGet()) return;
+                        .showAndGet()) {
+                    unlock.run();
+                    logDialog.finish("已取消预览");
+                    return;
+                }
                 if (!file.isValid() || !snapshot.equals(current.get())) {
+                    unlock.run();
+                    logDialog.finish("预览已过期");
                     report(project, "预览已过期", new IllegalStateException("BMF 已修改，请重新预览"), null);
                     return;
                 }
-                execute(project, plan, output, source, backup, replace, backupSuffix);
+                execute(project, plan, output, source, backup, replace, backupSuffix, unlock, logDialog);
+            }
+
+            @Override
+            public void onCancel() {
+                unlock.run();
+                logDialog.finish("已取消生成预览");
             }
 
             @Override
             public void onThrowable(@NotNull Throwable error) {
+                unlock.run();
+                logDialog.finish("预览失败 · " + error.getMessage());
                 report(project, "预览失败", error, source);
             }
         }.queue();
@@ -983,7 +1050,8 @@ public final class BmfSwingPublishDialog extends DialogWrapper {
     }
 
     private static void execute(Project project, BmfSwingNodePlan plan, Path output, NCDataSourceVO source,
-                                boolean backup, boolean replace, String backupSuffix) {
+                                boolean backup, boolean replace, String backupSuffix,
+                                Runnable unlock, PublishLogDialog logDialog) {
         new Task.Backgroundable(project, TITLE + " · " + (source == null ? "生成文件" : "发布"), true) {
             private volatile boolean applied;
             private final List<String> backups = new ArrayList<>();
@@ -991,7 +1059,9 @@ public final class BmfSwingPublishDialog extends DialogWrapper {
             @Override
             public void run(@NotNull ProgressIndicator indicator) {
                 try (var connection = source == null ? null : DatabaseConnections.connect(source)) {
-                    BmfSwingNodePublish.apply(plan, output, connection, backup, replace, backups, indicator,
+                    logDialog.append(source == null ? "开始生成文件" : "开始执行发布 SQL");
+                    ProgressIndicator logged = new LoggingProgressIndicator(indicator, logDialog);
+                    BmfSwingNodePublish.apply(plan, output, connection, backup, replace, backups, logged,
                             backupSuffix);
                     applied = true;
                 } catch (ProcessCanceledException canceled) {
@@ -1004,6 +1074,10 @@ public final class BmfSwingPublishDialog extends DialogWrapper {
             @Override
             public void onSuccess() {
                 refresh();
+                unlock.run();
+                String done = (source == null ? "文件已生成" : "节点注册完成") + backupSummary();
+                logDialog.append(done);
+                logDialog.finish("发布完成 · 主表单已解锁，可关闭或再次发布");
                 showDetails(project, source == null ? "文件已生成" : "节点注册完成",
                         output + "\n\n" + String.join("\n", plan.files.keySet()) + backupSummary());
             }
@@ -1013,6 +1087,8 @@ public final class BmfSwingPublishDialog extends DialogWrapper {
                 if (applied) onSuccess();
                 else {
                     refresh();
+                    unlock.run();
+                    logDialog.finish("发布已取消");
                     if (!backups.isEmpty()) {
                         showDetails(project, "发布已取消", backupSummary());
                     }
@@ -1022,6 +1098,9 @@ public final class BmfSwingPublishDialog extends DialogWrapper {
             @Override
             public void onThrowable(@NotNull Throwable error) {
                 refresh();
+                unlock.run();
+                logDialog.append("执行失败 · " + error.getMessage());
+                logDialog.finish("执行失败 · 主表单已解锁，可修改后重试");
                 report(project, "执行失败", error, source);
             }
 

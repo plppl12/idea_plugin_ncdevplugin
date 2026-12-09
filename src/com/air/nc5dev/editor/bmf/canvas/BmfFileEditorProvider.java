@@ -247,7 +247,7 @@ public final class BmfFileEditorProvider implements FileEditorProvider, DumbAwar
         /** 首次打开时构建可关闭的提示条，之后由 PropertiesComponent 记住不再显示。 */
         private void initTipBanner() {
             try {
-                if (PropertiesComponent.getInstance().getBoolean(TIP_KEY, false)) return;
+                if (PropertiesComponent.getInstance(project).getBoolean(TIP_KEY, false)) return;
                 JPanel banner = new JPanel(new BorderLayout(0, JBUI.scale(4)));
                 banner.setBorder(JBUI.Borders.empty(6, 8));
                 String html = "<html><div style='font-size:12px;'>"
@@ -271,7 +271,7 @@ public final class BmfFileEditorProvider implements FileEditorProvider, DumbAwar
             JPanel banner = tipBanner;
             tipBanner = null;
             try {
-                PropertiesComponent.getInstance().setValue(TIP_KEY, true);
+                PropertiesComponent.getInstance(project).setValue(TIP_KEY, true);
             } catch (Throwable ignored) {
                 // 持久化失败不影响本次关闭
             }

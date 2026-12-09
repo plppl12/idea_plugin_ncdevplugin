@@ -3500,7 +3500,7 @@ final class BmfCanvasPanel extends JPanel {
     }
 
     private void loadSplitProportions() {
-        PropertiesComponent propertiesComponent = PropertiesComponent.getInstance();
+        PropertiesComponent propertiesComponent = PropertiesComponent.getInstance(project);
         navProportion = readProportion(propertiesComponent, SPLIT_NAV_KEY,
                 DEFAULT_NAV_PROPORTION, 0.08f, 0.35f);
         inspectorProportion = readProportion(propertiesComponent, SPLIT_INSPECTOR_KEY,
@@ -3531,7 +3531,7 @@ final class BmfCanvasPanel extends JPanel {
     private void persistSplitProportions() {
         if (layout == null || details == null || vertical == null) return;
         try {
-            PropertiesComponent propertiesComponent = PropertiesComponent.getInstance();
+            PropertiesComponent propertiesComponent = PropertiesComponent.getInstance(project);
             // 直接读 Splitter.myProportion 的实时值，避免拖拽后缓存未及时更新导致写回旧比例。
             propertiesComponent.setValue(SPLIT_NAV_KEY, Float.toString(layout.getProportion()));
             propertiesComponent.setValue(SPLIT_INSPECTOR_KEY, Float.toString(details.getProportion()));
@@ -3542,7 +3542,7 @@ final class BmfCanvasPanel extends JPanel {
     }
 
     private void loadLayoutState() {
-        PropertiesComponent propertiesComponent = PropertiesComponent.getInstance();
+        PropertiesComponent propertiesComponent = PropertiesComponent.getInstance(project);
         navState = readPanelState(propertiesComponent, "nav");
         detailsState = readPanelState(propertiesComponent, "details");
         inspectorState = readPanelState(propertiesComponent, "inspector");
@@ -3580,7 +3580,7 @@ final class BmfCanvasPanel extends JPanel {
 
     private void persistLayoutState() {
         try {
-            PropertiesComponent propertiesComponent = PropertiesComponent.getInstance();
+            PropertiesComponent propertiesComponent = PropertiesComponent.getInstance(project);
             propertiesComponent.setValue(PANEL_STATE_KEY_PREFIX + "nav", navState.name());
             propertiesComponent.setValue(PANEL_STATE_KEY_PREFIX + "details", detailsState.name());
             propertiesComponent.setValue(PANEL_STATE_KEY_PREFIX + "inspector", inspectorState.name());
@@ -3592,7 +3592,7 @@ final class BmfCanvasPanel extends JPanel {
 
     private void clearLayoutPreferences() {
         try {
-            PropertiesComponent propertiesComponent = PropertiesComponent.getInstance();
+            PropertiesComponent propertiesComponent = PropertiesComponent.getInstance(project);
             propertiesComponent.unsetValue(SPLIT_NAV_KEY);
             propertiesComponent.unsetValue(SPLIT_INSPECTOR_KEY);
             propertiesComponent.unsetValue(SPLIT_VERTICAL_KEY);

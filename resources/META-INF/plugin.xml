@@ -601,6 +601,8 @@
                 implementation="com.air.nc5dev.editor.bmf.canvas.BmfFileEditorProvider$UnsavedTabTitle"/>
         <projectViewNodeDecorator implementation="com.air.nc5dev.editor.bmf.database.BmfProjectViewVersions"/>
         <projectService serviceImplementation="com.air.nc5dev.editor.bmf.database.BmfProjectViewVersions$Queue"/>
+        <!-- get/set 模板配置按项目隔离 -->
+        <projectService serviceImplementation="com.air.nc5dev.util.docgenerate.TemplatePersistentConfiguration"/>
         <fileType name="NC BMF" language="XML" extensions="bmf" fieldName="INSTANCE"
                   implementationClass="com.air.nc5dev.editor.bmf.languageinfo.BmfMDPFileType"/>
 

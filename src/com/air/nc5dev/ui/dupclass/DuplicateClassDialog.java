@@ -74,7 +74,7 @@ public class DuplicateClassDialog extends DialogWrapper {
                 ? project.getBasePath() : System.getProperty("user.home");
         textRoot.setText(base);
         textFilter.getEmptyText().setText("过滤类名/路径（支持中文、拼音、首字母）");
-        textExcludeDirs.setText(PropertiesComponent.getInstance().getValue(CFG_EXCLUDE_DIRS, ""));
+        textExcludeDirs.setText(PropertiesComponent.getInstance(project).getValue(CFG_EXCLUDE_DIRS, ""));
     }
 
     @Nullable
@@ -212,7 +212,7 @@ public class DuplicateClassDialog extends DialogWrapper {
             return;
         }
         java.util.Set<String> excludes = parseExcludeDirs(textExcludeDirs.getText());
-        PropertiesComponent.getInstance().setValue(CFG_EXCLUDE_DIRS, textExcludeDirs.getText());
+        PropertiesComponent.getInstance(project).setValue(CFG_EXCLUDE_DIRS, textExcludeDirs.getText());
         final java.util.Set<String> excludesForScan = excludes;
         buttonScan.setEnabled(false);
         setStatus("正在扫描…");
