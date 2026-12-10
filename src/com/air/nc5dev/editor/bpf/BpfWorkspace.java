@@ -885,14 +885,19 @@ final class BpfWorkspace implements BpfContracts.Workspace {
         String before = currentXml();
         boolean changed;
         if ("dataType".equalsIgnoreCase(key)) {
-            // 官方 setReturnType(Type)/setParaType(Type) 同时维护 dataType/typeName/typeDisplayName。
-            // 已知基本类型从 PropertyDataTypeEnum 补齐类型名与显示名；工程实体/自定义类型的
-            // 编辑器只回传单一标识，此时三属性写同一字符串，与官方常见情形一致。
+            // 官方 setReturnType(Type)/setParaType(Type) 同时维护 4 个属性：
+            //   dataType         = BS0000 类型编码（如 BS000010000100001004）
+            //   typeDisplayName  = 显示名（如 Integer）
+            //   typeName         = 类型名（如 Integer）
+            //   dbtype           = 数据库类型（如 int）
+            // 与官方 XML 完全一致；未知的工程实体/自定义类型只回传单一标识，
+            // 三属性写同一字符串、dbtype 置空，与官方常见情形一致。
             String safe = value == null ? "" : value;
             PropertyDataTypeEnum type = safe.isEmpty() ? null : PropertyDataTypeEnum.agest(safe, null);
-            changed = node.setAttr("dataType", safe);
+            changed = node.setAttr("dataType", type == null ? safe : type.dataType);
             changed |= node.setAttr("typeName", type == null ? safe : type.typeName);
             changed |= node.setAttr("typeDisplayName", type == null ? safe : type.typeDisplayName);
+            changed |= node.setAttr("dbtype", type == null ? "" : type.dbtype);
         } else {
             changed = node.setAttr(key, value);
         }

@@ -2,6 +2,7 @@
 
 用友 Yonyou NC5系列 、 U8Cloud、 NC6系列 、 NCCloud 、 YonBIP Idea devtool Plugin   
 实现了 Idea Yonyou NC5x 、 U8Cloud 、 NC6x 、 NCCloud(NCC新版改名叫YONBIP高级版) 、 YonBIP 开发插件。
+<h1>2026年12月10日： 注意 元数据设计画板的 4个按钮： 重量端 代码定制... 这4个发布sql和代码的功能 没有详细测试过，你们最好自己测试下 有啥问题可以提isus</h1>
 
 ## 注意，最新的插件安装包是 项目根目录的 idea_plugin_ncdevplugin文件名开头的 7z文件！ 安装需要 下载这个7z文件后解压，里面是个zip，直接安装这个zip即可！
 

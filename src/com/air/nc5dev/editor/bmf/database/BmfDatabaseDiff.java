@@ -88,14 +88,33 @@ public final class BmfDatabaseDiff {
         if (remote == null) return changes;
         Map<String, Element> remoteById = new LinkedHashMap<>();
         Map<String, Element> remoteByName = new LinkedHashMap<>();
+        Map<String, Element> remoteRefs = new LinkedHashMap<>();
         for (Element node : remote.nodes()) {
             remoteById.put(attr(node, "id"), node);
             String name = nodeKey(node);
             if (name != null) remoteByName.put(name, node);
+            // 引用节点由数据库快照动态生成，id/name 都是每次重算的展示值；
+            // 只有 refId 是稳定的业务标识，按它匹配才不会整片误报差异。
+            if (isReferenceNode(node)) {
+                String refId = referenceId(node);
+                if (!refId.isEmpty()) remoteRefs.put(refId.toLowerCase(Locale.ROOT), node);
+            }
         }
         for (Element node : local.nodes()) {
             String kind = kindName(node);
             if (kind == null) continue;
+            if (isReferenceNode(node)) {
+                String refId = referenceId(node);
+                Element refMatch = refId.isEmpty() ? null
+                        : remoteRefs.remove(refId.toLowerCase(Locale.ROOT));
+                if (refMatch == null) {
+                    changes.add(new Change("本地多出引用", node, null, null, label(node), refId,
+                            "本地存在", "数据库无", null, objectCode(node, resolver)));
+                    continue;
+                }
+                remoteById.remove(attr(refMatch, "id"));
+                continue;
+            }
             Element match = remoteById.get(attr(node, "id"));
             if (match != null && !match.getName().equalsIgnoreCase(node.getName())) match = null;
             if (match == null) {
@@ -111,14 +130,12 @@ public final class BmfDatabaseDiff {
             remoteById.remove(attr(match, "id"));
             if (isEntity(node) && isEntity(match)) compareEntity(node, match, changes);
             else if (isEnum(node) && isEnum(match)) compareEnum(node, match, changes);
-            else if (isReferenceNode(node) && isReferenceNode(match))
-                compareReference(node, match, changes, resolver);
             else if (isImplementationNode(node) && isImplementationNode(match)) compareImplementation(node, match, changes);
         }
         for (Element node : remoteById.values()) {
             String kind = kindName(node);
             if (kind == null) continue;
-            changes.add(new Change("新增" + kind, null, null, node, label(node), "",
+            changes.add(new Change("新增" + kind, null, null, node, label(node), referenceId(node),
                     "数据库有", "本地无", null, objectCode(node, resolver)));
         }
         return changes;
@@ -163,8 +180,9 @@ public final class BmfDatabaseDiff {
                     typeName(remote), TYPE_KEYS, fieldCode));
         }
         String storage = storage(local);
-        if (!storage.equals(storage(remote))) {
-            changes.add(new Change("长度/精度", entity, local, remote, object, member, storage, storage(remote),
+        String remoteStorage = storage(remote);
+        if (!storageKey(local).equals(storageKey(remote))) {
+            changes.add(new Change("长度/精度", entity, local, remote, object, member, storage, remoteStorage,
                     STORAGE_KEYS, fieldCode));
         }
         String required = required(local) ? "必填" : "可空";
@@ -172,10 +190,11 @@ public final class BmfDatabaseDiff {
             changes.add(new Change("必填", entity, local, remote, object, member, required,
                     required(remote) ? "必填" : "可空", REQUIRED_KEYS, fieldCode));
         }
-        String defaultValue = blank(text(local, "defaultValue"));
-        if (!defaultValue.equals(blank(text(remote, "defaultValue")))) {
+        String defaultValue = blank(defaultValue(local));
+        String remoteDefaultValue = blank(defaultValue(remote));
+        if (!defaultValue.equals(remoteDefaultValue)) {
             changes.add(new Change("缺省值", entity, local, remote, object, member, defaultValue,
-                    blank(text(remote, "defaultValue")), DEFAULT_KEYS, fieldCode));
+                    remoteDefaultValue, DEFAULT_KEYS, fieldCode));
         }
         String display = blank(attr(local, "displayName"));
         if (!display.equals(blank(attr(remote, "displayName")))) {
@@ -207,32 +226,9 @@ public final class BmfDatabaseDiff {
         }
     }
 
-    /** 引用节点：调用方已按 cell id 匹配，这里再以 refId（其次 name）核对引用目标及可写回属性。 */
-    private static void compareReference(Element local, Element remote, List<Change> changes,
-                                         Function<String, String> resolver) {
-        String object = label(local);
-        String refCode = referenceCode(local, resolver);
-        String[] keys = {"refId", "name", "displayName", "fullClassName", "moduleName", "mdFilePath"};
-        for (String key : keys) {
-            String localValue = attrIgnoreCase(local, key).trim();
-            String remoteValue = attrIgnoreCase(remote, key).trim();
-            boolean same = "refId".equals(key)
-                    ? localValue.equalsIgnoreCase(remoteValue) : localValue.equals(remoteValue);
-            if (same) continue;
-            String kind;
-            String[] copyKeys = null;
-            if ("refId".equals(key)) kind = "引用目标";
-            else if ("name".equals(key)) kind = "引用编码";
-            else if ("displayName".equals(key)) {
-                kind = "引用显示名";
-                copyKeys = new String[]{"displayName"};
-            } else if ("fullClassName".equals(key)) {
-                kind = "引用类名";
-                copyKeys = new String[]{"fullClassName"};
-            } else kind = "引用位置";
-            changes.add(new Change(kind, local, local, remote, object, key, blank(localValue), blank(remoteValue),
-                    copyKeys, refCode));
-        }
+    /** 引用节点唯一稳定的业务标识；数据库快照每次生成的 id/name/显示名都不可用于匹配。 */
+    private static String referenceId(Element node) {
+        return attrIgnoreCase(node, "refId").trim();
     }
 
     /** 实现配置：比对实体 busiitfs/itfid、busimaps/busimap 与 connectlist/busiitfconnection。 */
@@ -415,8 +411,23 @@ public final class BmfDatabaseDiff {
         return length + (precise.isEmpty() ? "" : "," + precise);
     }
 
+    /** 比较键：空的小数位等价于 0，空的长度也按 0 处理（数据库字典未设置时返回 0）。 */
+    private static String storageKey(Element field) {
+        return number(text(field, "length")) + "," + number(text(field, "precise"));
+    }
+
+    private static String number(String value) {
+        return value == null || value.isBlank() ? "0" : value;
+    }
+
     private static String text(Element element, String key) {
         return attr(element, key).trim();
+    }
+
+    /** BMF 中缺省值 "~" 表示没有缺省值，比较时按空值处理。 */
+    private static String defaultValue(Element field) {
+        String value = text(field, "defaultValue");
+        return "~".equals(value) ? "" : value;
     }
 
     private static String blank(String value) {

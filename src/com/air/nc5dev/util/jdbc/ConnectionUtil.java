@@ -4,6 +4,7 @@ import cn.hutool.core.util.StrUtil;
 import com.air.nc5dev.util.*;
 import com.air.nc5dev.util.idea.LogUtil;
 import com.air.nc5dev.util.ncutils.AESEncode;
+import com.air.nc5dev.util.ncutils.NcDsPwdDecoder;
 import com.air.nc5dev.vo.ExportContentVO;
 import com.air.nc5dev.vo.ItemsItemVO;
 import com.air.nc5dev.vo.NCDataSourceVO;
@@ -72,8 +73,16 @@ public class ConnectionUtil {
         } catch (SQLException error) {
             if (StringUtils.isBlank(ds.getPasswordOrgin())) throw error;
             String decrypted = AESEncode.decrypt(ds.getPasswordOrgin());
-            if (decrypted == null) properties.remove("password");
-            else properties.setProperty("password", decrypted);
+            // 官方 Encode.decode 使用平台默认字符集，中文 Windows 下会把密文字节拼出汉字乱码；
+            // 不可读时再走 NC/NCC 解码器，仍不可读则不要覆盖已解密密码。
+            if (!NcDsPwdDecoder.isPasswordReadable(decrypted)) {
+                decrypted = NcDsPwdDecoder.decode(ds.getNcHome(), ds.getPasswordOrgin());
+            }
+            if (decrypted == null || !NcDsPwdDecoder.isPasswordReadable(decrypted)) {
+                properties.remove("password");
+            } else {
+                properties.setProperty("password", decrypted);
+            }
             try {
                 return DriverManager.getConnection(url, properties);
             } catch (SQLException retry) {

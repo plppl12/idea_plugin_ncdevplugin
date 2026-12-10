@@ -3,58 +3,51 @@ package com.air.nc5dev.editor.bpf;
 import com.air.nc5dev.editor.common.PickerItem;
 import com.air.nc5dev.editor.common.SearchPickers;
 import com.air.nc5dev.editor.common.SearchTablePickerDialog;
+import com.air.nc5dev.util.meta.consts.PropertyDataTypeEnum;
 import com.intellij.openapi.application.ReadAction;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.roots.ProjectFileIndex;
+import com.intellij.openapi.ui.ComboBox;
 import com.intellij.openapi.ui.TextFieldWithBrowseButton;
 import com.intellij.openapi.vfs.VirtualFile;
-import com.intellij.openapi.ui.ComboBox;
-import com.air.nc5dev.util.meta.consts.PropertyDataTypeEnum;
+import com.intellij.util.ui.JBUI;
 import org.xml.sax.Attributes;
 import org.xml.sax.helpers.DefaultHandler;
 
-import javax.swing.AbstractCellEditor;
-import javax.swing.JButton;
-import javax.swing.JPanel;
-import javax.swing.JTable;
+import javax.swing.*;
 import javax.swing.table.TableCellEditor;
 import javax.xml.parsers.SAXParserFactory;
-import java.awt.BorderLayout;
-import java.awt.Component;
+import java.awt.*;
 import java.io.InputStream;
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.Comparator;
-import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
-import java.util.Map;
-import java.util.Set;
+import java.util.*;
 
-/** BPF 表格单元格编辑器：REF 列统一使用可搜索的 Table 参照弹框。 */
+/**
+ * BPF 表格单元格编辑器：REF 列统一使用可搜索的 Table 参照弹框。
+ */
 final class BpfCellEditors {
     private static final int MAX_ITEMS = 3000;
 
     private BpfCellEditors() {
     }
 
-    /** 基本类型候选项：优先复用项目既有的 NC 类型枚举，补齐官方截图中的别名。 */
-    private static List<String> baseTypes() {
-        Set<String> types = new LinkedHashSet<>();
+    /**
+     * NC 基本类型候选项：只取官方 NC 类型（枚举名 BS0000 开头），不含 BIP 专用扩展类型。
+     * 返回枚举集合，由调用方决定展示名与回写编码。
+     */
+    private static List<PropertyDataTypeEnum> baseTypes() {
+        List<PropertyDataTypeEnum> types = new ArrayList<>();
         for (PropertyDataTypeEnum type : PropertyDataTypeEnum.values()) {
-            types.add(type.typeDisplayName);
-            types.add(type.dataType);
+            if (type.name().startsWith("BS0000")) {
+                types.add(type);
+            }
         }
-        for (String alias : new String[]{"Blob", "Image", "Long", "Double", "Float", "Short", "Byte",
-                "Boolean", "Date", "void"}) {
-            types.add(alias);
-        }
-        types.remove("");
-        return new ArrayList<>(types);
+        return types;
     }
 
-    /** 参照数据源种类：NC 元数据类型 / Java 类全名。 */
+    /**
+     * 参照数据源种类：NC 元数据类型 / Java 类全名。
+     */
     enum RefKind {
         DATA_TYPE("选择类型"),
         JAVA_CLASS("选择 Java 类");
@@ -66,7 +59,9 @@ final class BpfCellEditors {
         }
     }
 
-    /** 文本框 + 浏览按钮的单元格编辑器，回写 PickerItem.key。 */
+    /**
+     * 文本框 + 浏览按钮的单元格编辑器，回写 PickerItem.key。
+     */
     static final class ReferenceCellEditor extends AbstractCellEditor implements TableCellEditor {
         private final Project project;
         private final RefKind kind;
@@ -134,12 +129,22 @@ final class BpfCellEditors {
 
         TypeCellEditor(Project project) {
             this.project = project;
-            this.types = new ComboBox<>(baseTypes().toArray(new String[0]));
-            this.browse = new JButton("参照…");
-            this.panel = new JPanel(new BorderLayout(4, 0));
+            List<String> typeCodes = new ArrayList<>();
+            for (PropertyDataTypeEnum type : baseTypes()) {
+                typeCodes.add(type.dataType);
+            }
+            this.types = new ComboBox<>(typeCodes.toArray(new String[0]));
+            this.browse = new JButton("…");
+            this.panel = new JPanel(new BorderLayout(JBUI.scale(2), 0));
             types.setEditable(true);
             browse.setFocusable(false);
             browse.setToolTipText("打开类型参照，选择工程内实体/枚举/业务接口");
+            // 表格单元格内收窄按钮：去掉默认按钮内边距，固定紧凑尺寸（高 DPI 友好）
+            browse.setMargin(JBUI.insets(0, 2, 0, 2));
+            Dimension browseSize = JBUI.size(20, 20);
+            browse.setPreferredSize(browseSize);
+            browse.setMinimumSize(browseSize);
+            browse.setMaximumSize(browseSize);
             panel.add(types, BorderLayout.CENTER);
             panel.add(browse, BorderLayout.EAST);
             browse.addActionListener(event -> openReference());
@@ -180,7 +185,9 @@ final class BpfCellEditors {
         }
     }
 
-    /** 统一构造参照候选：基本类型 + 工程 .bmf 元数据，或工程 Java 类。 */
+    /**
+     * 统一构造参照候选：基本类型 + 工程 .bmf 元数据，或工程 Java 类。
+     */
     private static List<PickerItem> referenceItems(Project project, RefKind kind) {
         Map<String, PickerItem> byKey = new LinkedHashMap<>();
         if (kind == RefKind.JAVA_CLASS) {
@@ -188,8 +195,9 @@ final class BpfCellEditors {
                 byKey.putIfAbsent(item.key(), item);
             }
         } else {
-            for (String type : baseTypes()) {
-                byKey.putIfAbsent(type, new PickerItem(type, type, "基本类型"));
+            for (PropertyDataTypeEnum type : baseTypes()) {
+                byKey.putIfAbsent(type.dataType,
+                        new PickerItem(type.dataType, type.typeDisplayName, "基本类型 · " + type.dbtype));
             }
             for (PickerItem item : metadataTypes(project)) {
                 byKey.putIfAbsent(item.key(), item);
@@ -200,7 +208,9 @@ final class BpfCellEditors {
         return SearchPickers.fromItems(result);
     }
 
-    /** 从工程源码根下的 .java 文件推导全限定类名，不依赖 Java 模块的可选加载。 */
+    /**
+     * 从工程源码根下的 .java 文件推导全限定类名，不依赖 Java 模块的可选加载。
+     */
     private static List<PickerItem> projectClasses(Project project) {
         List<VirtualFile> files = new ArrayList<>();
         if (project == null || project.isDisposed()) {
@@ -244,7 +254,9 @@ final class BpfCellEditors {
         return new ArrayList<>(byKey.values());
     }
 
-    /** 读取工程 .bmf 中的实体/枚举/业务接口，作为类型参照候选项。 */
+    /**
+     * 读取工程 .bmf 中的实体/枚举/业务接口，作为类型参照候选项。
+     */
     private static List<PickerItem> metadataTypes(Project project) {
         List<VirtualFile> files = new ArrayList<>();
         if (project == null || project.isDisposed()) {
@@ -280,7 +292,9 @@ final class BpfCellEditors {
         return new ArrayList<>(byKey.values());
     }
 
-    /** SAX 处理器：只收集 celllist 直接子节点里的实体、枚举和业务接口。 */
+    /**
+     * SAX 处理器：只收集 celllist 直接子节点里的实体、枚举和业务接口。
+     */
     private static final class MetadataHandler extends DefaultHandler {
         private final Map<String, PickerItem> byKey;
         private final String location;

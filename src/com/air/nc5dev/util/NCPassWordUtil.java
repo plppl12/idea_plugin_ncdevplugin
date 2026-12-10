@@ -6,6 +6,7 @@ import com.air.nc5dev.util.idea.ProjectUtil;
 import com.air.nc5dev.util.ncutils.AESEncode;
 import com.air.nc5dev.util.ncutils.NC5xEncode;
 import com.air.nc5dev.util.ncutils.NC6xEncode;
+import com.air.nc5dev.util.ncutils.NcDsPwdDecoder;
 import com.intellij.openapi.project.Project;
 import org.apache.commons.crypto.cipher.CryptoCipher;
 import org.apache.commons.crypto.utils.Utils;
@@ -113,8 +114,19 @@ public class NCPassWordUtil {
             }
         } catch (Throwable e) {
         }
-        if (StrUtil.isBlank(password)) {
-            //BIP 其他加密算法？
+        // NCC/BIP 高版本新增的解密类型：DES(a-p)、AES-CBC、国密 AES-CTR。
+        // 关键点：必须校验结果可读性，解错的二进制乱码不能当成密码返回，否则配置窗口显示乱码、连接也必失败。
+        if (nccOrBIP && !NcDsPwdDecoder.isPasswordReadable(password)) {
+            String decoded = NcDsPwdDecoder.decode(nchome, str);
+            if (NcDsPwdDecoder.isPasswordReadable(decoded)) {
+                password = decoded;
+            } else {
+                password = null;
+            }
+        }
+
+        if (str.substring(0, 1).equals("#") || !NcDsPwdDecoder.isPasswordReadable(password)) {
+            //BIP 其他加密算法？保留原有兜底链路（仅当尚无可读结果时）
             if (str.substring(0, 1).equals("#")) {
                 str = str.substring(1);
             }
@@ -122,20 +134,26 @@ public class NCPassWordUtil {
             //拿一下加密key
             String key = query(nchome);
             try {
-                password = aesDecode(key, str);
+                String candidate = aesDecode(key, str);
+                if (NcDsPwdDecoder.isPasswordReadable(candidate)) {
+                    password = candidate;
+                }
             } catch (Throwable e) {
                 // e.printStackTrace();
             }
 
-            if (StrUtil.isBlank(password)) {
+            if (!NcDsPwdDecoder.isPasswordReadable(password)) {
                 try {
-                    password = new NC6xEncode().setNcHome(nchome).decodeError(str);
+                    String candidate = new NC6xEncode().setNcHome(nchome).decodeError(str);
+                    if (NcDsPwdDecoder.isPasswordReadable(candidate)) {
+                        password = candidate;
+                    }
                 } catch (Throwable e) {
                 }
             }
         }
 
-        if (StrUtil.isBlank(password)) {
+        if (!NcDsPwdDecoder.isPasswordReadable(password)) {
             password = "无法解密 暂不支持";
         }
 

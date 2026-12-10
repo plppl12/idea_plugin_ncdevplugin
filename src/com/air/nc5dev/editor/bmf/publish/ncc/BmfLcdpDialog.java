@@ -108,9 +108,11 @@ public final class BmfLcdpDialog extends DialogWrapper {
     private final JBCheckBox execute = new JBCheckBox("直接执行 SQL", true);
     private final JBCheckBox backup = new JBCheckBox("执行 SQL 前备份受影响表", true);
     // 原发布预览窗里的两个选项，预览窗取消后移到主表单，保证只弹一个日志窗。
-    // 默认与原预览窗一致（不勾选），避免重发时误覆盖已有文件或误删注册记录。
+    // 默认与原预览窗一致（不勾选），避免重发时误覆盖已有文件。
     private final JBCheckBox overwrite = new JBCheckBox("覆盖已有生成文件");
     private final JBCheckBox clearRegistration = new JBCheckBox("先删除本次生成器管理的同主键注册记录");
+    // 新增：已存在节点是否直接覆盖，默认不勾选；勾选后目标库已有同编码应用不再报错。
+    private final JBCheckBox overwriteExisting = new JBCheckBox("已存在节点是否直接覆盖");
     // 备份表名 = 原表名 + 本后缀 + _序号；默认显示本次时间戳后缀，可手工改。
     private final JBTextField backupSuffix = new JBTextField(DatabaseTableBackup.defaultSuffix(), 22);
     private final ComboBox<BmfDdlDialect> dialect = new ComboBox<>(BmfDdlDialect.values());
@@ -356,6 +358,10 @@ public final class BmfLcdpDialog extends DialogWrapper {
         mobileCode.setToolTipText("移动应用编码：" + BmfLcdpPlan.MOBILE_RULE);
         mobileName.setToolTipText("移动应用名称：" + BmfLcdpPlan.MOBILE_RULE);
         output.setToolTipText("SQL、源码与元数据统一输出目录");
+        overwriteExisting.setToolTipText(
+                "<html>默认不勾选：目标库已有同编码应用时报错中断。<br/>"
+                        + "勾选后：已有同编码应用不再报错，按业务编码先删除再注册。</html>");
+        clearRegistration.setToolTipText("勾选后发布时先按业务编码删除本次生成的注册记录，再执行注册 SQL");
     }
 
     @Override
@@ -449,7 +455,7 @@ public final class BmfLcdpDialog extends DialogWrapper {
                 .addComponent(front).addComponent(backend).addComponent(vo).addComponent(metadata).addComponent(ddl)
                 .addLabeledComponent("数据库方言", dialect)
                 .addComponent(execute).addComponent(backupRow)
-                .addComponent(overwrite).addComponent(clearRegistration).getPanel());
+                .addComponent(overwrite).addComponent(clearRegistration).addComponent(overwriteExisting).getPanel());
         if (kind == BmfLcdpPlan.Kind.DESKTOP) {
             tabs.addTab("其他配置项", FormBuilder.createFormBuilder()
                     .addLabeledComponent("模块目录", module)
@@ -1578,8 +1584,12 @@ public final class BmfLcdpDialog extends DialogWrapper {
             }
             logDialog.stepDone("校验 UPM 与接口注册");
             logDialog.stepDone("校验目标文件冲突");
-            boolean clear = execute && clearRegistration.isSelected();
-            runPublish(plan, outputDir, source, execute, overwrite.isSelected(), backup, clear, backupSuffix);
+            // 勾选「直接执行 SQL」即一律先 delete 再 insert（按业务编码反查真实主键），
+            // 另外单独勾选「先删除注册记录」时也同样先 delete。
+            // 「已存在节点是否直接覆盖」独立控制校验阶段是否因同编码应用报错。
+            boolean clear = execute || clearRegistration.isSelected();
+            runPublish(plan, outputDir, source, execute, overwrite.isSelected(), backup, clear, backupSuffix,
+                    overwriteExisting.isSelected());
         } catch (Throwable error) {
             publishing = false;
             if (logDialog != null) {
@@ -1630,7 +1640,8 @@ public final class BmfLcdpDialog extends DialogWrapper {
     }
 
     private void runPublish(BmfLcdpPlan plan, Path outputDir, NCDataSourceVO source, boolean execute,
-                            boolean overwrite, boolean backup, boolean clear, String suffix) {
+                            boolean overwrite, boolean backup, boolean clear, String suffix,
+                            boolean overwriteExisting) {
         new Task.Backgroundable(project, kind + " · 发布", true) {
             private Path result;
             private String currentStep;
@@ -1647,7 +1658,7 @@ public final class BmfLcdpDialog extends DialogWrapper {
                     running(execute ? "校验发布" : "写入生成文件");
                     ProgressIndicator logged = new LoggingProgressIndicator(indicator, logDialog);
                     result = BmfLcdpPublish.publishTo(outputDir, projectBase(), plan, source, overwrite, backup,
-                            clear, logged, suffix);
+                            clear, logged, suffix, overwriteExisting);
                     if (execute) {
                         logDialog.stepDone("校验发布");
                         running("执行建库脚本");

@@ -14,6 +14,7 @@ import lombok.Getter;
  */
 @Getter
 public enum PropertyDataTypeEnum {
+    //NC的类型 我都会用 BS0000 开头
     BS000010000100001001("String", "String", "BS000010000100001001", "varchar", "varchar"),
     BS000010000100001051("UFID", "UFID", "BS000010000100001051", "char", "char"),
     BS000010000100001004("Integer", "Integer", "BS000010000100001004", "int", "int"),

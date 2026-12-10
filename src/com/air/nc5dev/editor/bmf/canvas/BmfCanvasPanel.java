@@ -448,6 +448,8 @@ final class BmfCanvasPanel extends JPanel {
         tools.add(readTable);
         tools.add(compareDatabase);
         tools.add(button("元数据体检…", this::lintMetadata));
+        tools.add(button("发布元数据…", "按官方逻辑把当前 BMF 元数据发布到数据库",
+                () -> openDatabaseOperation(BmfOfficialOperations.Operation.PUBLISH)));
         tools.add(button("重新加载元数据信息", "清空所有元数据读取缓存 重新读取整个缓存", this::confirmReloadMetadata));
         // 缩放使用轻量菜单，避免创建依赖 ScrollBarUI 的 Swing 下拉列表。
         // Use a lightweight zoom menu to avoid creating a Swing combo popup that needs ScrollBarUI.
@@ -897,16 +899,21 @@ final class BmfCanvasPanel extends JPanel {
         menu.add(reload);
         for (BmfOfficialOperations.Operation operation : BmfOfficialOperations.Operation.values()) {
             JMenuItem item = new JMenuItem(operation.label + "…");
-            item.addActionListener(event -> BmfDatabaseOperationDialog.open(project, file, operation,
-                    BmfDatabaseOperationDialog.targetLabel(attr(document.root, "displayName"),
-                            attr(document.root, "name"), file.getName()),
-                    activeEditor, unsaved, (result, target) -> {
-                        status.setText(result);
-                        refreshReferences(true, false, false, target);
-                    }));
+            item.addActionListener(event -> openDatabaseOperation(operation));
             menu.add(item);
         }
         return menu;
+    }
+
+    /** 打开数据库元数据操作对话框（发布/强制发布/删除），右键菜单与顶部工具栏共用。 */
+    private void openDatabaseOperation(BmfOfficialOperations.Operation operation) {
+        BmfDatabaseOperationDialog.open(project, file, operation,
+                BmfDatabaseOperationDialog.targetLabel(attr(document.root, "displayName"),
+                        attr(document.root, "name"), file.getName()),
+                activeEditor, unsaved, (result, target) -> {
+                    status.setText(result);
+                    refreshReferences(true, false, false, target);
+                });
     }
 
     private void autoLayout() {

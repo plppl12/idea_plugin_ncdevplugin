@@ -1217,8 +1217,19 @@ public final class BmfLcdpPublish {
     public static Path publishTo(Path output, Path projectBase, BmfLcdpPlan plan, NCDataSourceVO source,
                                  boolean overwrite, boolean backup, boolean clearRegistration,
                                  ProgressIndicator indicator, String backupSuffix) throws Exception {
+        return publishTo(output, projectBase, plan, source, overwrite, backup, clearRegistration, indicator,
+                backupSuffix, false);
+    }
+
+    /**
+     * @param overwriteExisting 勾选「已存在节点是否直接覆盖」时，目标库已有同编码应用不再报错。
+     */
+    public static Path publishTo(Path output, Path projectBase, BmfLcdpPlan plan, NCDataSourceVO source,
+                                 boolean overwrite, boolean backup, boolean clearRegistration,
+                                 ProgressIndicator indicator, String backupSuffix, boolean overwriteExisting)
+            throws Exception {
         return publish(output, output, output, projectBase, plan, source, overwrite, backup, clearRegistration,
-                indicator, backupSuffix);
+                indicator, backupSuffix, overwriteExisting);
     }
 
     public static Path publish(Path module, Path frontend, BmfLcdpPlan plan, NCDataSourceVO source, boolean overwrite,
@@ -1232,6 +1243,14 @@ public final class BmfLcdpPublish {
     private static Path publish(Path module, Path frontend, Path output, Path projectBase, BmfLcdpPlan plan,
                                 NCDataSourceVO source, boolean overwrite, boolean backup, boolean clearRegistration,
                                 ProgressIndicator indicator, String backupSuffix) throws Exception {
+        return publish(module, frontend, output, projectBase, plan, source, overwrite, backup, clearRegistration,
+                indicator, backupSuffix, false);
+    }
+
+    private static Path publish(Path module, Path frontend, Path output, Path projectBase, BmfLcdpPlan plan,
+                                NCDataSourceVO source, boolean overwrite, boolean backup, boolean clearRegistration,
+                                ProgressIndicator indicator, String backupSuffix, boolean overwriteExisting)
+            throws Exception {
         Path root = module.toRealPath();
         Path frontRoot = frontend.toRealPath();
         // output 非空时，前端目录也指向同一个输出根，保持生成文件内的相对路径结构。
@@ -1255,7 +1274,8 @@ public final class BmfLcdpPublish {
         indicator.setText(stage);
         indicator.checkCanceled();
         try (Connection connection = execute ? connect(source) : null) {
-            BmfDdlDialect actual = connection == null ? null : validateDatabase(connection, plan, statements);
+            BmfDdlDialect actual = connection == null ? null
+                    : validateDatabase(connection, plan, statements, overwriteExisting);
             stage = "写入脚本";
             indicator.setText(stage);
             indicator.checkCanceled();
@@ -1375,14 +1395,14 @@ public final class BmfLcdpPublish {
         }
     }
 
-    private static BmfDdlDialect validateDatabase(Connection connection, BmfLcdpPlan plan, List<String> statements)
-            throws SQLException {
+    private static BmfDdlDialect validateDatabase(Connection connection, BmfLcdpPlan plan, List<String> statements,
+                                                  boolean overwriteExisting) throws SQLException {
         BmfDdlDialect actual = BmfDdlDialect.detectProduct(connection.getMetaData().getDatabaseProductName());
         if (actual != plan.dialect) {
             throw new SQLException("已连接的数据库与生成方言不一致：" + plan.dialect.label());
         }
         if (plan.settings.registerApp()) {
-            checkApp(connection, plan);
+            checkApp(connection, plan, overwriteExisting);
         }
         if (plan.settings.kind() == BmfLcdpPlan.Kind.REFERENCE && !statements.isEmpty()) {
             checkReference(connection, plan);
@@ -1450,15 +1470,19 @@ public final class BmfLcdpPublish {
         }
     }
 
-    private static void checkApp(Connection connection, BmfLcdpPlan plan) throws SQLException {
+    private static void checkApp(Connection connection, BmfLcdpPlan plan, boolean overwriteExisting)
+            throws SQLException {
         var settings = plan.settings;
+        // 勾选「已存在节点是否直接覆盖」时，同编码应用不再当作失败：执行阶段本来就会按 code 反查真实主键
+        // 先 delete 再 insert；未勾选时保持拦截并提示可勾选覆盖，避免误覆盖目标库已有的节点。
         try (var statement = connection.prepareStatement(
                 "SELECT pk_appregister FROM sm_appregister WHERE UPPER(code) = UPPER(?) AND COALESCE(dr, 0) = 0")) {
             statement.setString(1, settings.code());
             try (var rows = statement.executeQuery()) {
                 while (rows.next()) {
-                    if (!recordId(plan, "app").equals(rows.getString(1).trim())) {
-                        throw new SQLException("目标库已有同编码应用：" + settings.code());
+                    if (!recordId(plan, "app").equals(rows.getString(1).trim()) && !overwriteExisting) {
+                        throw new SQLException("目标库已有同编码应用：" + settings.code()
+                                + "；如需覆盖请勾选「已存在节点是否直接覆盖」后重试");
                     }
                 }
             }
