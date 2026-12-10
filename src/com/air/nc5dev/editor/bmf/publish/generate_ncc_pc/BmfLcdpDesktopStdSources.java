@@ -47,6 +47,12 @@ public final class BmfLcdpDesktopStdSources {
         model.put("cardSimple", simpleName(cardClass));
         model.put("pageCode", BmfLcdpSources.pageCode(plan));
         model.put("primaryKey", BmfLcdpPlan.identifier(plan.head.primaryKey()));
+        // 服务端 Java 类名一律带主实体名前缀；客户端 Action 维持官方固定类名。
+        model.put("coreServiceInterface", BmfLcdpSources.coreServiceInterface(plan));
+        model.put("coreServiceImpl", BmfLcdpSources.coreServiceImpl(plan));
+        model.put("importServiceClass", BmfLcdpSources.importServiceClass(plan));
+        model.put("translatorServiceClass", BmfLcdpSources.translatorServiceClass(plan));
+        model.put("exportServiceClass", BmfLcdpSources.exportServiceClass(plan));
 
         if (plan.settings.java()) {
             generateJava(plan, model);
@@ -63,11 +69,11 @@ public final class BmfLcdpDesktopStdSources {
         String privateRoot = "src/private/" + pkgPath + "/";
 
         // 公共接口与服务端实现（接口与实现同包，便于骨架间直接引用）。
-        put(plan, publicRoot + "ICoreService.java", "std-ICoreService.java", model);
-        put(plan, privateRoot + "CoreService.java", "std-CoreService.java", model);
-        put(plan, privateRoot + "TranslatorService.java", "std-TranslatorService.java", model);
-        put(plan, privateRoot + "ImportService.java", "std-ImportService.java", model);
-        put(plan, privateRoot + "ExportService.java", "std-ExportService.java", model);
+        put(plan, publicRoot + model.get("coreServiceInterface") + ".java", "std-ICoreService.java", model);
+        put(plan, privateRoot + model.get("coreServiceImpl") + ".java", "std-CoreService.java", model);
+        put(plan, privateRoot + model.get("translatorServiceClass") + ".java", "std-TranslatorService.java", model);
+        put(plan, privateRoot + model.get("importServiceClass") + ".java", "std-ImportService.java", model);
+        put(plan, privateRoot + model.get("exportServiceClass") + ".java", "std-ExportService.java", model);
 
         // 客户端 Action（走标准 action/authorize 注册）。
         action(plan, model, clientRoot, "CopyAction", "std-CopyAction.java");

@@ -41,6 +41,9 @@ public final class BmfLcdpSources {
             BmfLcdpBillActions.generate(plan);
         }
         if (settings.java()) {
+            // 官方 common/java/upm/upm.ftl：服务端服务接口必须通过 UPM 注册，
+            // 否则客户端 NCLocator/Caller 无法 lookup 到实现类。
+            generateUpm(plan);
             if (plan.legacyRuntime && (settings.kind() == BmfLcdpPlan.Kind.DESKTOP || !settings.billType().isBlank())) {
                 javaFile(plan, "LegacyPageAction", BmfLcdpTemplates.render(BmfLcdpTemplates.folder(plan), "LegacyPageAction.java"), false);
             }
@@ -145,6 +148,72 @@ public final class BmfLcdpSources {
                 "metaClass", meta, "actionClass", type, "table", table, "primaryKey", pk, "codeColumn", code,
                 "nameColumn", name, "tree", tree, "parentColumn", parent)), false);
         register(plan, type);
+    }
+
+    /** 主实体名转 Java 类名前缀：去掉 Java 标识符不允许的字符，首字母大写。 */
+    public static String servicePrefix(BmfLcdpPlan plan) {
+        String raw = plan.head.name;
+        String cleaned = raw == null ? "" : raw.replaceAll("[^A-Za-z0-9_$]", "");
+        if (cleaned.isEmpty()) {
+            String vo = plan.head.voClass();
+            cleaned = vo.substring(vo.lastIndexOf('.') + 1).replaceAll("[^A-Za-z0-9_$]", "");
+        }
+        if (cleaned.isEmpty()) {
+            cleaned = "Entity";
+        }
+        return Character.toUpperCase(cleaned.charAt(0)) + cleaned.substring(1);
+    }
+
+    public static String coreServiceInterface(BmfLcdpPlan plan) {
+        return "I" + servicePrefix(plan) + "CoreService";
+    }
+
+    public static String coreServiceImpl(BmfLcdpPlan plan) {
+        return servicePrefix(plan) + "CoreServiceImpl";
+    }
+
+    public static String coreServiceImplementationFqn(BmfLcdpPlan plan) {
+        String module = lowerAscii(plan.settings.module(), "nccloud");
+        String component = lowerAscii(plan.componentName, plan.settings.code());
+        String entity = lowerAscii(plan.head.name, "head");
+        return "nc.impl." + module + "." + component + "." + entity + "." + coreServiceImpl(plan);
+    }
+
+    public static String importServiceClass(BmfLcdpPlan plan) {
+        return servicePrefix(plan) + "ImportService";
+    }
+
+    public static String translatorServiceClass(BmfLcdpPlan plan) {
+        return servicePrefix(plan) + "TranslatorService";
+    }
+
+    public static String exportServiceClass(BmfLcdpPlan plan) {
+        return servicePrefix(plan) + "ExportService";
+    }
+
+    private static void generateUpm(BmfLcdpPlan plan) {
+        String component = lowerAscii(plan.componentName, plan.settings.code());
+        String entity = lowerAscii(plan.head.name, "head");
+        StringBuilder xml = new StringBuilder();
+        xml.append("<?xml version=\"1.0\" encoding=\"gb2312\"?>\n");
+        xml.append("<module name=\"").append(plan.settings.module()).append("\">\n");
+        xml.append("\t<public>\n");
+        xml.append("\t\t<component priority=\"0\" singleton=\"true\" remote=\"true\" tx=\"CMT\" supportAlias=\"true\">\n");
+        xml.append("\t\t\t<interface>").append(plan.settings.javaPackage()).append('.')
+                .append(coreServiceInterface(plan)).append("</interface>\n");
+        xml.append("\t\t\t<implementation>").append(coreServiceImplementationFqn(plan)).append("</implementation>\n");
+        xml.append("\t\t</component>\n");
+        xml.append("\t</public>\n");
+        xml.append("</module>\n");
+        plan.files.put("META-INF/" + component + "_" + entity + ".upm", xml.toString());
+    }
+
+    private static String lowerAscii(String value, String fallback) {
+        String cleaned = value == null ? "" : value.replaceAll("[^A-Za-z0-9_]", "");
+        if (cleaned.isEmpty()) {
+            cleaned = fallback == null ? "" : fallback.replaceAll("[^A-Za-z0-9_]", "");
+        }
+        return cleaned.isEmpty() ? "app" : cleaned.toLowerCase(java.util.Locale.ROOT);
     }
 
     public static void javaFile(BmfLcdpPlan plan, String type, String source, boolean extension) {

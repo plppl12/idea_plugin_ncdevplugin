@@ -1,4 +1,4 @@
-/*[- 官方 java/priv/CoreService.ftl 的核心服务实现骨架。 -]*/package [(${packageName})];
+/*[- 官方 java/priv/[(${coreServiceImpl})].ftl 的核心服务实现骨架。 -]*/package [(${packageName})];
 
 import java.util.Map;
 import nc.codeplatform.framework.service.ServiceSupport;
@@ -7,12 +7,12 @@ import [(${headClass})];
 
 /**
  * 标准核心服务实现。
- * 继承官方 ServiceSupport 并实现 ICoreService，保留构造方式（绑定主实体 ID）与关键方法签名。
+ * 继承官方 ServiceSupport 并实现 [(${coreServiceInterface})]，保留构造方式（绑定主实体 ID）与关键方法签名。
  * 方法体为可编译的安全骨架，具体持久化与业务规则在开发时补充。
  */
-public class CoreService extends ServiceSupport implements ICoreService {
+public class [(${coreServiceImpl})] extends ServiceSupport implements [(${coreServiceInterface})] {
 
-    public CoreService() {
+    public [(${coreServiceImpl})]() {
         super("[(${entityId})]");
     }
 

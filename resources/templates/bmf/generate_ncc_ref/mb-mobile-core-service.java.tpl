@@ -1,4 +1,4 @@
-/*[- 官方 mobile/common/java/priv/CoreService.ftl：CoreService extends ServiceSupport 骨架。 -]*/
+/*[- 官方 mobile/common/java/priv/[(${coreServiceImpl})].ftl：[(${coreServiceImpl})] extends ServiceSupport 骨架。 -]*/
 import java.util.Map;
 
 import nc.bs.dao.BaseDAO;
@@ -6,10 +6,10 @@ import nc.vo.pub.BusinessException;
 import nc.codeplatform.framework.service.ServiceSupport;
 
 /** 移动端核心服务实现，对应官方 core_IService 的 serviceProvider。 */
-public final class CoreService extends ServiceSupport implements ICoreService {
+public final class [(${coreServiceImpl})] extends ServiceSupport implements [(${coreServiceInterface})] {
     private final BaseDAO dao = new BaseDAO();
 
-    public CoreService() {
+    public [(${coreServiceImpl})]() {
         super([(${entityId})]);
     }
 

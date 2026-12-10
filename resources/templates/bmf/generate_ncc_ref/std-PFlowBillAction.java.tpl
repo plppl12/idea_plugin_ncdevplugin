@@ -8,7 +8,7 @@ import [(${headClass})];
 /**
  * 审批流单据动作脚本。
  * 对齐官方 AbstractPfScriptAction 泛型入口，保留 process 回调；
- * 具体审批回调可在此调用 ICoreService 的 callbackXxx 方法。
+ * 具体审批回调可在此调用 [(${coreServiceInterface})] 的 callbackXxx 方法。
  */
 public final class PFlowBillAction extends AbstractPfScriptAction<[(${headSimple})]> {
 

@@ -17,7 +17,7 @@ public final class PushVoucherAction extends BaseAction {
         if (bills == null || bills.length == 0) {
             return null;
         }
-        // 示例：ServiceLocator.find(CoreService.class).pushVoucher(bills);
+        // 示例：ServiceLocator.find([(${coreServiceImpl})].class).pushVoucher(bills);
         return null;
     }
 }

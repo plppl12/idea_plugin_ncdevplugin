@@ -9,7 +9,7 @@ import nccloud.web.codeplatform.framework.action.base.VOTransform;
 /**
  * 复制单据 Action。
  * 沿用官方 BaseAction + RequestDTO + VOTransform 的 action 模式；
- * 复制逻辑可在此调用 ICoreService.copy(pk) 后通过 buildResult 返回。
+ * 复制逻辑可在此调用 [(${coreServiceInterface})].copy(pk) 后通过 buildResult 返回。
  */
 public final class CopyAction extends BaseAction {
 
@@ -19,7 +19,7 @@ public final class CopyAction extends BaseAction {
         if (param == null) {
             return null;
         }
-        // 示例：CoreService service = ServiceLocator.find(CoreService.class);
+        // 示例：[(${coreServiceImpl})] service = ServiceLocator.find([(${coreServiceImpl})].class);
         //       Object vo = service.copy(param.getPk());
         return buildResult(param, true, null, (Object) null);
     }

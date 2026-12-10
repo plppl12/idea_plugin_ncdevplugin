@@ -48,6 +48,7 @@ final class BmfSwingNodePublishTest {
         run("六类数据库使用相同的标准注册流程", BmfSwingNodePublishTest::verifyDatabaseDialects);
         run("删除脚本覆盖本次注册的主键并按依赖逆序输出", BmfSwingNodePublishTest::verifyDeleteScript);
         run("受影响表按时间及序号备份且复制全部列和数据", BmfSwingNodePublishTest::verifyBackup);
+        run("官方模板输出路径与 UPM 实现类", BmfSwingNodePublishTest::verifyOfficialOutputPaths);
         run("档案与树卡生成对应维护和设计资源", BmfSwingNodePublishTest::verifyExtraNodeTypes);
         run("主子表计划包含子表页签和聚合查询", BmfSwingNodePublishTest::verifyMasterDetail);
         run("主子表卡片绑定 NC65 编辑事件和模板字段", BmfSwingNodePublishTest::verifyEditHandlers);
@@ -102,7 +103,7 @@ final class BmfSwingNodePublishTest {
         assertContains("聚合 VO 暴露子表列表",
                 plan.files.get("src/public/nc/vo/demo/AggWidgetVO.java"), "getLineVOList()");
         assertContains("官方维护代理按主键加载单据",
-                plan.files.get("src/client/nc.demo.widget.client.ace.serviceproxy.AceWidgetVOMaintainProxy.java"),
+                plan.files.get("src/client/nc/demo/widget/client/ace/serviceproxy/AceWidgetVOMaintainProxy.java"),
                 "queryBillByPK");
     }
 
@@ -110,7 +111,7 @@ final class BmfSwingNodePublishTest {
         BmfSwingNodePlan plan = masterDetailPlan();
         // 官方模板按事件类型拆成 4 个 AceXxxEditHandler，由 funnode 统一注册；
         // 插件的编辑后事件优化（MaterialHandler.afterEdit）仍保留在 BAEHpara 中。
-        String client = "src/client/nc.demo.widget.client.ace.handler.";
+        String client = "src/client/nc/demo/widget/client/ace/handler/";
         String headAfter = plan.files.get(client + "AceHeadTailAfterEditHandler.java");
         String headBefore = plan.files.get(client + "AceHeadTailBeforeEditHandler.java");
         String bodyBefore = plan.files.get(client + "AceBodyBeforeEditHandler.java");
@@ -137,7 +138,7 @@ final class BmfSwingNodePublishTest {
 
     private static void verifyXmlFormatting() throws Exception {
         BmfSwingNodePlan plan = masterDetailPlan();
-        String spring = plan.files.get("src/client/nc.demo.widget.client.ace.view.WidgetVO_config.xml");
+        String spring = plan.files.get("src/client/nc/demo/widget/client/ace/view/WidgetVO_config.xml");
         assertContains("官方 Spring xsd", spring, "spring-beans.xsd");
         assertContains("Spring Bean 分行缩进", spring, "\n    <bean id=\"context\"");
         assertContains("UPM 公有接口缩进", plan.files.get("META-INF/DEMO02.upm"), "\n\t<public>");
@@ -155,7 +156,7 @@ final class BmfSwingNodePublishTest {
         // 官方 1:1 模板的输出名是 ${clientPackName}.ace.view.${entityName}_config.xml，
         // 不再有旧插件自研的 client/node-config.xml；注册模板 ID 由 register.sql 与 rows 共享。
         assertContains("注册脚本沿用模板 ID", script, templateId);
-        String config = plan.files.get("src/client/nc.demo.widget.client.ace.view.WidgetVO_config.xml");
+        String config = plan.files.get("src/client/nc/demo/widget/client/ace/view/WidgetVO_config.xml");
         assertContains("生成官方 Ace 界面配置", config, "id=\"maintainProxy\"");
         assertTrue("生成公共 VO", plan.files.containsKey("src/public/nc/vo/demo/WidgetVO.java"));
     }
@@ -239,6 +240,27 @@ final class BmfSwingNodePublishTest {
         }
     }
 
+    private static void verifyOfficialOutputPaths() throws Exception {
+        BmfSwingNodePlan plan = plan();
+        String impl = "nc.demo.widget.service.impl.WidgetVOImpl";
+        assertContains("UPM 必须写入接口实现类", plan.files.get("META-INF/DEMO01.upm"),
+                "<implementation>" + impl + "</implementation>");
+        assertContains("Service 配置必须写入同一实现类", plan.files.get("service/ace.service.DEMO01.service"),
+                "value=\"" + impl + "\"");
+        assertContains("实现类类名合法且与文件一致",
+                plan.files.get("src/private/nc/demo/widget/service/impl/WidgetVOImpl.java"),
+                "public class WidgetVOImpl");
+        assertTrue("第 6 个自定义实现类不能缺失", plan.files.containsKey(
+                "src/private/nc/demo/widget/service/ace/AceCustomImpl6.java"));
+        assertTrue("不能生成空类名 Ace.java", !plan.files.containsKey(
+                "src/private/nc/demo/widget/service/ace/Ace.java"));
+        for (String path : plan.files.keySet()) {
+            String fileName = path.substring(path.lastIndexOf('/') + 1);
+            assertTrue("生成路径不能使用字面量包名：" + path,
+                    !path.startsWith("src/") || !fileName.matches(".*\\.[A-Za-z]\\w*\\.java"));
+        }
+    }
+
     private static void verifyExtraNodeTypes() throws Exception {
         String source = BMF.replace("</attributelist>", "<attribute id=\"pid\" name=\"pid\" fieldName=\"pid\"/>"
                 + "<attribute id=\"name\" name=\"name\" fieldName=\"name\"/>"
@@ -252,14 +274,14 @@ final class BmfSwingNodePublishTest {
             var request = new BmfSwingNodePlan.Request(kind, "DEMO03", "档案", "demo", "9901",
                     "", "", "", "", "nc.demo.widget", options);
             var plan = BmfSwingNodePlan.prepare(BmfCanvasDocument.read(source), request, BmfDdlDialect.ORACLE);
-            String config = plan.files.get("src/client/nc.demo.widget.client.ace.view.WidgetVO_config.xml");
+            String config = plan.files.get("src/client/nc/demo/widget/client/ace/view/WidgetVO_config.xml");
             assertContains("官方设计配置", config, "id=\"templateContainer\"");
             if (kind == BmfSwingNodePlan.Kind.TREE_CARD) {
                 assertContains("树卡生成维护数据模型", config, "ace.maintain.AceWidgetVODataManager");
             } else {
                 assertNotContains("档案使用单据模型", config, "ace.maintain.AceWidgetVODataManager");
             }
-            assertContains("自定义接口类名", plan.files.get("src/public/nc.demo.widget.service.IWidgetTree.java"),
+            assertContains("自定义接口类名", plan.files.get("src/public/nc/demo/widget/service/IWidgetTree.java"),
                     "interface IWidgetTree");
             assertContains("生成可选注册", plan.files.get("script/DEMO03/register.sql"), "INSERT INTO bd_billtype");
             assertContains("生成 UIF2 设计资源",

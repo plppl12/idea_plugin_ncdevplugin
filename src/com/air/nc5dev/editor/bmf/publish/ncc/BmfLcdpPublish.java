@@ -1,13 +1,11 @@
 package com.air.nc5dev.editor.bmf.publish.ncc;
 
-import com.air.nc5dev.editor.bmf.publish.generate_ncc_pc.BmfLcdpPcPages;
-
 import com.air.nc5dev.editor.bmf.ddl.BmfDdlDialect;
 import com.air.nc5dev.editor.bmf.generation.BmfJavaOutput;
+import com.air.nc5dev.editor.bmf.publish.generate_ncc_pc.BmfLcdpPcPages;
 import com.air.nc5dev.editor.database.DatabaseConnections;
 import com.air.nc5dev.editor.database.DatabaseTableBackup;
 import com.air.nc5dev.util.idea.LogUtil;
-import com.air.nc5dev.util.template.CodeTemplates;
 import com.air.nc5dev.vo.NCDataSourceVO;
 import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.parser.Feature;
@@ -19,7 +17,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.sql.Blob;
 import java.sql.Clob;
 import java.sql.Connection;
@@ -27,8 +24,6 @@ import java.sql.SQLException;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
-import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 public final class BmfLcdpPublish {
     /**
@@ -166,7 +161,9 @@ public final class BmfLcdpPublish {
         }
     }
 
-    /** 从项目 base 路径下固定的 JSON 文件读取本地历史，按 kind 与 component 过滤。 */
+    /**
+     * 从项目 base 路径下固定的 JSON 文件读取本地历史，按 kind 与 component 过滤。
+     */
     public static List<History> history(Path projectBase, BmfLcdpPlan.Kind kind, String component) {
         List<History> result = new ArrayList<>();
         for (Properties properties : BmfLcdpPublishHistory.records(projectBase)) {
@@ -182,7 +179,7 @@ public final class BmfLcdpPublish {
 
     private static History historyFrom(Properties properties) {
         var settings = new BmfLcdpPlan.Settings(properties.getProperty("kind") == null
-                        ? BmfLcdpPlan.Kind.DESKTOP : BmfLcdpPlan.Kind.valueOf(properties.getProperty("kind")),
+                ? BmfLcdpPlan.Kind.DESKTOP : BmfLcdpPlan.Kind.valueOf(properties.getProperty("kind")),
                 BmfLcdpPlan.Layout.valueOf(properties.getProperty("layout")),
                 properties.getProperty("module"), properties.getProperty("code"), properties.getProperty("name"),
                 properties.getProperty("javaPackage"), properties.getProperty("codeField"),
@@ -192,12 +189,12 @@ public final class BmfLcdpPublish {
                 properties.getProperty("appCategory", ""), properties.getProperty("orgType", ""),
                 properties.getProperty("menuParent", ""), properties.getProperty("billType", ""),
                 new BmfLcdpPlan.PcOptions(BmfLcdpPlan.FunctionType.valueOf(properties.getProperty(
-                                "functionType", "BUSINESS")),
+                        "functionType", "BUSINESS")),
                         properties.getProperty("menuCode", ""), properties.getProperty("menuName", ""),
                         flag(properties, "attachments"), flag(properties, "printing"),
                         flag(properties, "listDetails"), flag(properties, "embeddedReports"),
                         flag(properties, "approvalFlow"), properties.containsKey("archiveReference")
-                                ? BmfLcdpPlan.Layout.valueOf(properties.getProperty("archiveReference")) : null,
+                        ? BmfLcdpPlan.Layout.valueOf(properties.getProperty("archiveReference")) : null,
                         flag(properties, "archiveStatus"), flag(properties, "codeRule"),
                         properties.getProperty("userDefCategory", ""), flag(properties, "openApi"),
                         flag(properties, "spreadsheet"), flag(properties, "businessFlow")),
@@ -351,7 +348,9 @@ public final class BmfLcdpPublish {
         }
     }
 
-    /** 仅用 JDK 日志，避免在无 IDEA 上下文（单元测试）里触发 LogUtil 的空指针。 */
+    /**
+     * 仅用 JDK 日志，避免在无 IDEA 上下文（单元测试）里触发 LogUtil 的空指针。
+     */
     private static void trace(String message) {
         java.util.logging.Logger.getLogger(BmfLcdpPublish.class.getName()).fine(message);
     }
@@ -477,7 +476,9 @@ public final class BmfLcdpPublish {
         throw new SQLException("当前历史记录的 BLOB 是 Java 序列化数据，且未找到可读取的 JSON 文本");
     }
 
-    /** 扫描 Java 序列化流里的字符串记录（TC_STRING=0x74 / TC_LONGSTRING=0x7c），取第一个像 JSON 的。 */
+    /**
+     * 扫描 Java 序列化流里的字符串记录（TC_STRING=0x74 / TC_LONGSTRING=0x7c），取第一个像 JSON 的。
+     */
     private static String scanSerializedStrings(byte[] bytes) {
         for (int i = 0; i + 3 < bytes.length; i++) {
             int tag = bytes[i] & 0xFF;
@@ -636,7 +637,9 @@ public final class BmfLcdpPublish {
         return result.toJSONString();
     }
 
-    /** 构造官方参照字段对象（取 value），空值回退为普通字符串，兼容手工输入编码的场景。 */
+    /**
+     * 构造官方参照字段对象（取 value），空值回退为普通字符串，兼容手工输入编码的场景。
+     */
     private static Object referenceValue(String code) {
         if (code == null || code.isBlank()) {
             return "";
@@ -650,7 +653,9 @@ public final class BmfLcdpPublish {
         return ref;
     }
 
-    /** Layout 编码对齐官方 extend.code：uiMasterSlave / uiSingleGrid / uiTreeGrid / uiTreeCard。 */
+    /**
+     * Layout 编码对齐官方 extend.code：uiMasterSlave / uiSingleGrid / uiTreeGrid / uiTreeCard。
+     */
     private static String pageTypeCode(BmfLcdpPlan.Layout layout) {
         switch (layout) {
             case MASTER_DETAIL:
@@ -701,7 +706,7 @@ public final class BmfLcdpPublish {
             if (plan.businessFlow != null) {
                 // Update the platform bill type in place. It may already be used by other application nodes.
                 result.add(new Registration("bd_billtype", null, List.of(BmfLcdpTemplates.render(
-                        BmfLcdpTemplates.folder(plan), "business-flow.sql",
+                                BmfLcdpTemplates.folder(plan), "business-flow.sql",
                                 Map.of("billType", literal(plan, settings.billType()), "component", literal(plan,
                                         plan.componentName)))
                         .stripTrailing())));
@@ -812,9 +817,10 @@ public final class BmfLcdpPublish {
      */
     public static String blobLiteral(BmfLcdpPlan plan, String json) {
         byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
-        if (bytes.length > 1900 && (plan.dialect == BmfDdlDialect.ORACLE || plan.dialect == BmfDdlDialect.DM)) {
+        /*if (bytes.length > 19000 && (plan.dialect == BmfDdlDialect.ORACLE || plan.dialect == BmfDdlDialect.DM)) {
             throw new IllegalArgumentException("参照展示字段过多，config_json 超过 Oracle VARCHAR2 单次转换上限");
-        }
+        }*/
+
         switch (plan.dialect) {
             case ORACLE:
             case DM:
@@ -1060,7 +1066,7 @@ public final class BmfLcdpPublish {
     }
 
     public static Registration upsert(BmfLcdpPlan plan, String table, String idColumn, String id,
-                               Map<String, String> fields) {
+                                      Map<String, String> fields) {
         Map<String, String> values = new java.util.TreeMap<>(fields);
         values.put("dr", "0");
         values.put("ts", literal(plan, NC_TIMESTAMP.format(plan.generatedAt)));
@@ -1113,18 +1119,21 @@ public final class BmfLcdpPublish {
     }
 
     public static Path publish(Path module, Path frontend, BmfLcdpPlan plan, NCDataSourceVO source, boolean overwrite,
-                        ProgressIndicator indicator) throws Exception {
+                               ProgressIndicator indicator) throws Exception {
         return publish(module, frontend, plan, source, overwrite, false, false, indicator);
     }
 
     public static Path publish(Path module, Path frontend, BmfLcdpPlan plan, NCDataSourceVO source, boolean overwrite,
-                        boolean backup, boolean clearRegistration, ProgressIndicator indicator) throws Exception {
+                               boolean backup, boolean clearRegistration, ProgressIndicator indicator) throws Exception {
         return publish(module, frontend, plan, source, overwrite, backup, clearRegistration, indicator, null);
     }
 
-    /** 所有产物（SQL 脚本、后端源码、前端源码、元数据）统一写入指定的本地输出目录。 */
+    /**
+     * 所有产物（SQL 脚本、后端源码、前端源码、元数据）统一写入指定的本地输出目录。
+     */
     public static Path publishTo(Path output, BmfLcdpPlan plan, NCDataSourceVO source, boolean overwrite,
-                          boolean backup, boolean clearRegistration, ProgressIndicator indicator, String backupSuffix)
+                                 boolean backup, boolean clearRegistration, ProgressIndicator indicator,
+                                 String backupSuffix)
             throws Exception {
         return publishTo(output, output, plan, source, overwrite, backup, clearRegistration, indicator, backupSuffix);
     }
@@ -1134,14 +1143,15 @@ public final class BmfLcdpPublish {
      * 但本地发布历史写到 {@code projectBase/.idea/ncc-publish-history.json}。
      */
     public static Path publishTo(Path output, Path projectBase, BmfLcdpPlan plan, NCDataSourceVO source,
-                          boolean overwrite, boolean backup, boolean clearRegistration,
-                          ProgressIndicator indicator, String backupSuffix) throws Exception {
+                                 boolean overwrite, boolean backup, boolean clearRegistration,
+                                 ProgressIndicator indicator, String backupSuffix) throws Exception {
         return publish(output, output, output, projectBase, plan, source, overwrite, backup, clearRegistration,
                 indicator, backupSuffix);
     }
 
     public static Path publish(Path module, Path frontend, BmfLcdpPlan plan, NCDataSourceVO source, boolean overwrite,
-                        boolean backup, boolean clearRegistration, ProgressIndicator indicator, String backupSuffix)
+                               boolean backup, boolean clearRegistration, ProgressIndicator indicator,
+                               String backupSuffix)
             throws Exception {
         return publish(module, frontend, null, module, plan, source, overwrite, backup, clearRegistration, indicator,
                 backupSuffix);

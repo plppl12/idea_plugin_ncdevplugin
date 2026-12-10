@@ -64,6 +64,11 @@ public final class BmfSwingOfficialContext {
         String implPackage = opt.value("implementationPackage", servicePackage);
         String itfName = opt.value("interface", "I" + upperFirst(funCode));
         String itfFull = servicePackage + "." + itfName;
+        // UPM / Service / BPF 的 <implementation> 必须指向实际生成的接口实现类。
+        // 官方模板的 implClassParaNew.impl 就是该实现类全名，二者必须一致。
+        String implSimple = javaSimpleName(entityName + "Impl");
+        String implFull = implPackage + ".impl." + implSimple;
+        put(c, "implFullClassName", implFull);
         String itfPackageName = servicePackage;
         String servBsPack = opt.value("businessPackage", packageName + ".bs");
         String servImplPack = implPackage;
@@ -250,16 +255,19 @@ public final class BmfSwingOfficialContext {
         put(c, "addItmClassName", "IAdd");
 
         // ---- implClassParaNew / implPara（官方自定义实现类 1-5）----
-        put(c, "implClassParaNew.impl", implPackage + ".impl." + entityName + "Impl");
+        put(c, "implClassParaNew.impl", implFull);
         put(c, "implClassParaNew.implPackage", implPackage + ".impl");
-        put(c, "implClassParaNew.implName", upperFirst(funCode) + "Impl");
-        put(c, "implClassParaNew.implFullClassName", implPackage + ".impl." + upperFirst(funCode) + "Impl");
+        // 官方模板用 implName 直接拼 class 声明；功能编码常以数字开头（如 00220405），
+        // 不能拿来当 Java 类名，必须与上面的 implFull 保持同一个简单类名。
+        put(c, "implClassParaNew.implName", implSimple);
+        put(c, "implClassParaNew.implFullClassName", implFull);
         put(c, "implClassParaNew.itflist", itfFull);
         for (String m : new String[]{"Add", "Del", "Up", "Query", "QueryPk", "QueryBillByPk", "Save", "UNApprove", "UNSave", "Approve"}) {
             put(c, "implClassParaNew.impl" + m + "MethodName", decap(m));
             put(c, "implClassParaNew.implhas" + m + "Method", Boolean.TRUE);
         }
-        for (int i = 1; i <= 5; i++) {
+        // 官方 singlebillListCard 模板清单实际用到 6 个自定义实现类，缺第 6 个会生成空类名 Ace.java。
+        for (int i = 1; i <= 6; i++) {
             put(c, "implPara.implName" + i, "CustomImpl" + i);
             put(c, "implPara.itflist" + i, itfFull);
             for (String m : new String[]{"Add", "Del", "Up", "Query", "QueryPk", "QueryBillByPk"}) {
@@ -402,6 +410,18 @@ public final class BmfSwingOfficialContext {
             if (exists) return upperFirst(name);
         }
         return "";
+    }
+
+    /** 保证实现类简单名是合法 Java 标识符，避免功能编码以数字开头时生成非法类名。 */
+    private static String javaSimpleName(String value) {
+        String name = value == null ? "" : value.replaceAll("[^A-Za-z0-9_$]", "");
+        if (name.isEmpty()) {
+            return "NodeImpl";
+        }
+        if (!Character.isJavaIdentifierStart(name.charAt(0))) {
+            name = "_" + name;
+        }
+        return name;
     }
 
     private static String shortName(String full) {

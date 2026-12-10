@@ -307,7 +307,7 @@ public final class BmfLcdpFeatureSql {
             }
         }
 
-        String service = settings.javaPackage() + "." + settings.code() + "CoreService";
+        String service = BmfLcdpSources.coreServiceImplementationFqn(plan);
         Map<String, String> register = fields();
         register.put("billreflectclass", lit(plan, service));
         register.put("linksrcbillclass", lit(plan, service));

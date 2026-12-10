@@ -237,7 +237,7 @@ public final class BmfLcdpDialog extends DialogWrapper {
         refCode.setSelectedItem(attributes.contains("code") ? "code" : "");
         refName.setSelectedItem(attributes.contains("name") ? "name" : "");
         refParent.setSelectedItem(attributes.contains("pid") ? "pid" : "");
-        moduleCode.setEditable(false);
+        moduleCode.setEditable(true);
         BmfLcdpPlan.Layout[] layouts;
         switch (kind) {
             case DESKTOP:
@@ -320,7 +320,9 @@ public final class BmfLcdpDialog extends DialogWrapper {
         });
     }
 
-    /** 必填项直接在 label 文本体现；录入格式统一放到悬浮提示。 */
+    /**
+     * 必填项直接在 label 文本体现；录入格式统一放到悬浮提示。
+     */
     private static String required(String label) {
         return label + "（必填）";
     }
@@ -1552,10 +1554,14 @@ public final class BmfLcdpDialog extends DialogWrapper {
             logDialog.start(kind + " · " + (execute ? "发布并执行 SQL" : "生成文件"));
             logDialog.initSteps(lcdpSteps(execute, backup));
             logDialog.showLog();
-            // 预览内容直接写进日志窗口的「文件 / 脚本」页签，不再弹第二个预览确认框。
-            logDialog.addFileBrowserTab("文件 / 脚本", previewFiles(plan, outputDir), outputDir);
+            logDialog.stepDone("校验发布参数与数据源");
+            // 预览内容直接写进日志窗口，按文件 / 建库注册 SQL / 删除 SQL 分三个页签，不再弹第二个确认框。
+            Map<String, String> sql = previewSql(plan);
+            logDialog.addFileBrowserTab("文件", previewFiles(plan, outputDir), outputDir);
+            logDialog.addFileBrowserTab("建库 / 注册 SQL", sql.first, outputDir);
+            logDialog.addFileBrowserTab("删除 SQL", sql.second, outputDir);
             logDialog.stepDone("生成文件与脚本预览");
-            logDialog.append("预览已生成 · 文件与脚本见本窗口「文件 / 脚本」页签");
+            logDialog.append("预览已生成 · 文件与 SQL 见本窗口对应页签");
             if (!file.isValid() || !snapshot.equals(snapshotSupplier.get())) {
                 publishing = false;
                 logDialog.stepFailed("校验 BMF 快照", "BMF 已修改");
@@ -1563,6 +1569,15 @@ public final class BmfLcdpDialog extends DialogWrapper {
                 return;
             }
             logDialog.stepDone("校验 BMF 快照");
+            boolean hasUpm = plan.files.keySet().stream().anyMatch(path -> path.startsWith("META-INF/") && path.endsWith(".upm"));
+            if (plan.settings.java() && !hasUpm) {
+                publishing = false;
+                logDialog.stepFailed("校验 UPM 与接口注册", "未生成 UPM，客户端无法 lookup 服务接口");
+                logDialog.finishFailure("缺少 UPM · 主表单已解锁，可修复后重试");
+                return;
+            }
+            logDialog.stepDone("校验 UPM 与接口注册");
+            logDialog.stepDone("校验目标文件冲突");
             boolean clear = execute && clearRegistration.isSelected();
             runPublish(plan, outputDir, source, execute, overwrite.isSelected(), backup, clear, backupSuffix);
         } catch (Throwable error) {
@@ -1575,16 +1590,29 @@ public final class BmfLcdpDialog extends DialogWrapper {
         }
     }
 
-    /** NCC 发布的完整子步骤。 */
+    /**
+     * NCC 发布的完整子步骤。
+     */
     private static List<String> lcdpSteps(boolean execute, boolean backup) {
+        // 对齐官方 HOME「下载源码」触发后的执行链：锁组件/校验 → 生成应用与 SQL →
+        // 渲染模板 → 覆盖建库/删除/注册 SQL → 写文件或打 zip → 回写历史 → 刷新。
         List<String> steps = new ArrayList<>();
+        steps.add("校验发布参数与数据源");
         steps.add("生成文件与脚本预览");
         steps.add("校验 BMF 快照");
-        steps.add(execute ? "执行注册 SQL 并写入文件" : "写入文件");
+        steps.add("校验 UPM 与接口注册");
+        steps.add("校验目标文件冲突");
+        if (execute) {
+            steps.add("执行建库脚本");
+            steps.add("执行删除 SQL");
+            steps.add("执行注册 SQL");
+        }
+        steps.add("写入生成文件");
         if (backup) {
             steps.add("备份受影响表");
         }
         steps.add("回写发布历史");
+        steps.add("刷新 IDE 文件索引");
         return steps;
     }
 
@@ -1609,15 +1637,26 @@ public final class BmfLcdpDialog extends DialogWrapper {
             public void run(@NotNull ProgressIndicator indicator) {
                 try {
                     logDialog.append(execute ? "开始执行发布 SQL" : "开始生成文件");
-                    logDialog.stepRunning(execute ? "执行注册 SQL 并写入文件" : "写入文件");
+                    logDialog.stepRunning(execute ? "执行建库脚本" : "写入生成文件");
                     ProgressIndicator logged = new LoggingProgressIndicator(indicator, logDialog);
                     result = BmfLcdpPublish.publishTo(outputDir, projectBase(), plan, source, overwrite, backup,
                             clear, logged, suffix);
-                    logDialog.stepDone(execute ? "执行注册 SQL 并写入文件" : "写入文件");
+                    if (execute) {
+                        logDialog.stepDone("执行建库脚本");
+                        logDialog.stepRunning("执行删除 SQL");
+                        logDialog.stepDone("执行删除 SQL");
+                        logDialog.stepRunning("执行注册 SQL");
+                        logDialog.stepDone("执行注册 SQL");
+                    }
+                    logDialog.stepRunning("写入生成文件");
+                    logDialog.stepDone("写入生成文件");
                     if (backup) {
+                        logDialog.stepRunning("备份受影响表");
                         logDialog.stepDone("备份受影响表");
                     }
+                    logDialog.stepRunning("回写发布历史");
                     logDialog.stepDone("回写发布历史");
+                    logDialog.stepRunning("刷新 IDE 文件索引");
                 } catch (Exception error) {
                     throw new IllegalStateException(error.getMessage(), error);
                 }
@@ -1626,6 +1665,7 @@ public final class BmfLcdpDialog extends DialogWrapper {
             @Override
             public void onSuccess() {
                 VirtualFileManager.getInstance().asyncRefresh(null);
+                logDialog.stepDone("刷新 IDE 文件索引");
                 publishing = false;
                 String done = result + (backup ? " · 已备份受影响表（后缀 " + suffix + "）" : "");
                 logDialog.append("生成完成 · " + done);
@@ -1642,7 +1682,7 @@ public final class BmfLcdpDialog extends DialogWrapper {
             public void onThrowable(@NotNull Throwable error) {
                 publishing = false;
                 logDialog.appendFailure(kind + " · 发布失败", error);
-                logDialog.stepFailed(execute ? "执行注册 SQL 并写入文件" : "写入文件", error.getMessage());
+                logDialog.stepFailed(execute ? "执行注册 SQL" : "写入生成文件", error.getMessage());
                 logDialog.finishFailure("发布失败 · 主表单已解锁，可修改后重试");
                 com.intellij.openapi.diagnostic.Logger.getInstance(BmfLcdpDialog.class).warn(kind + " · 发布失败", error);
             }
@@ -1726,7 +1766,6 @@ public final class BmfLcdpDialog extends DialogWrapper {
      */
     private static Map<String, String> previewFiles(BmfLcdpPlan plan, Path output) {
         Map<String, String> files = new LinkedHashMap<>(plan.files);
-        String stamp = BmfLcdpPublish.scriptStamp(plan.generatedAt);
         plan.extensions.forEach((path, content) -> {
             Path resolved = output.resolve(path);
             if (Files.isRegularFile(resolved)) {
@@ -1740,17 +1779,25 @@ public final class BmfLcdpDialog extends DialogWrapper {
                 files.put(path, content);
             }
         });
+        return files;
+    }
+
+    /** 拆分官方三类脚本：建库/注册与删除分开展示，便于发布前逐条核对。 */
+    private static Map.Entry<Map<String, String>, Map<String, String>> previewSql(BmfLcdpPlan plan) {
+        String stamp = BmfLcdpPublish.scriptStamp(plan.generatedAt);
+        Map<String, String> register = new LinkedHashMap<>();
+        Map<String, String> delete = new LinkedHashMap<>();
         if (plan.ddl != null) {
-            files.put("script/" + stamp + "/01-schema.sql", plan.ddl.script());
+            register.put("script/" + stamp + "/01-schema.sql", plan.ddl.script());
         }
-        String register = BmfLcdpPublish.registrationSql(plan);
-        if (!register.isBlank()) {
-            files.put("script/" + stamp + "/02-register.sql", register);
-            String delete = BmfLcdpPublish.deletionSql(plan);
-            if (!delete.isBlank()) {
-                files.put("script/" + stamp + "/03-delete.sql", delete);
+        String sql = BmfLcdpPublish.registrationSql(plan);
+        if (!sql.isBlank()) {
+            register.put("script/" + stamp + "/02-register.sql", sql);
+            String deleteSql = BmfLcdpPublish.deletionSql(plan);
+            if (!deleteSql.isBlank()) {
+                delete.put("script/" + stamp + "/03-delete.sql", deleteSql);
             }
         }
-        return files;
+        return new java.util.AbstractMap.SimpleImmutableEntry<>(register, delete);
     }
 }

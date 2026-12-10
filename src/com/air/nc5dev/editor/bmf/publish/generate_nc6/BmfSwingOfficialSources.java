@@ -42,8 +42,46 @@ public final class BmfSwingOfficialSources {
             if (outputPath.endsWith(".tpl")) {
                 outputPath = outputPath.substring(0, outputPath.length() - 4);
             }
+            // 官方 .vm 模板名用点号描述包路径（如 nc.bs.pub.action.N_XXX_SAVE.java），
+            // 必须还原成真实目录，否则会生成「nc.bs.pub.action.N_XXX_SAVE.java」这种字面量文件名。
+            outputPath = restorePackagePath(outputPath);
             files.put(outputPath, content);
         }
+    }
+
+    /**
+     * 官方模板清单中 src/ 下的「包名.类名.java」和「包名.文件名.xml」必须转成
+     * 「包名/目录/类名.java」结构；client/service/META-INF 等平铺资源保持原名。
+     */
+    private static String restorePackagePath(String rendered) {
+        String path = rendered.replace('\\', '/');
+        if (!path.startsWith("src/")) {
+            return path;
+        }
+        int slash = path.lastIndexOf('/');
+        String dir = path.substring(0, slash + 1);
+        String file = path.substring(slash + 1);
+        int dot = file.lastIndexOf('.');
+        if (dot <= 0) {
+            return path;
+        }
+        String extension = file.substring(dot + 1);
+        String stem = file.substring(0, dot);
+        // Java 全限定类名：最后两段是「简单类名.java」，其余是包路径。
+        if ("java".equals(extension)) {
+            int packageEnd = stem.lastIndexOf('.');
+            if (packageEnd > 0) {
+                return dir + stem.substring(0, packageEnd).replace('.', '/')
+                        + "/" + stem.substring(packageEnd + 1) + ".java";
+            }
+        }
+        // 其他资源（如 xxx.ace.view.XXX_config.xml）：最后一段是文件名，其余是包路径。
+        if (stem.indexOf('.') > 0) {
+            int nameStart = stem.lastIndexOf('.');
+            return dir + stem.substring(0, nameStart).replace('.', '/')
+                    + "/" + stem.substring(nameStart + 1) + "." + extension;
+        }
+        return path;
     }
 
     /** 列出官方某类型的全部模板相对路径（从索引文件读，保证顺序稳定）。 */
