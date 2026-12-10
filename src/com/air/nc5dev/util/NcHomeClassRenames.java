@@ -31,6 +31,28 @@ public final class NcHomeClassRenames {
     }
 
     /**
+     * 扫描过程的统计信息，供界面解释「为什么一个都没匹配到」。 <br>
+     * Scan counters so the UI can explain an empty result instead of showing a bare "no files" message.
+     */
+    public static final class ScanStats {
+        /** 参与扫描的源码根数量 */
+        public int sourceRoots;
+        /** 扫描到的工程 java 源文件数量 */
+        public int sourceFiles;
+        /** HOME 里遍历到的候选 class/java 文件数量（命中包名判断之前） */
+        public int homeCandidates;
+        /** 最终命中（待重命名/可回滚）的文件数量 */
+        public int matched;
+
+        public void reset() {
+            sourceRoots = 0;
+            sourceFiles = 0;
+            homeCandidates = 0;
+            matched = 0;
+        }
+    }
+
+    /**
      * 一个待处理文件
      */
     public static final class Item {
@@ -106,11 +128,24 @@ public final class NcHomeClassRenames {
      */
     public static List<Item> planItems(Path home, Map<Path, String> sourceRoots, boolean restore,
                                        Runnable checkCanceled) throws IOException {
+        return planItems(home, sourceRoots, restore, checkCanceled, null);
+    }
+
+    /**
+     * 扫描 HOME 得到待处理文件清单（不改任何文件），并回填统计信息。
+     *
+     * @param stats 可为 null；非 null 时回填源码根/源文件/HOME 候选/命中数量
+     */
+    public static List<Item> planItems(Path home, Map<Path, String> sourceRoots, boolean restore,
+                                       Runnable checkCanceled, ScanStats stats) throws IOException {
+        if (stats != null) stats.reset();
         Map<String, Set<String>> sourcePackages = new HashMap<>();
         if (!restore) {
             int[] sourceFiles = {0};
+            int[] sourceRootCount = {0};
             for (Map.Entry<Path, String> root : sourceRoots.entrySet()) {
                 if (!Files.isDirectory(root.getKey())) continue;
+                sourceRootCount[0]++;
                 final Path sourceRoot = root.getKey();
                 final String prefixValue = root.getValue();
                 visit(sourceRoot, checkCanceled, file -> {
@@ -125,8 +160,13 @@ public final class NcHomeClassRenames {
                             .add(packagePath);
                 });
             }
+            if (stats != null) {
+                stats.sourceRoots = sourceRootCount[0];
+                stats.sourceFiles = sourceFiles[0];
+            }
         }
 
+        int[] candidates = {0};
         List<Item> plan = new ArrayList<>();
         for (String dir : List.of("modules", "hotwebs", "external")) {
             Path root = home.resolve(dir);
@@ -140,12 +180,17 @@ public final class NcHomeClassRenames {
                     if (!newName.endsWith(".class") && !newName.endsWith(".java")) return;
                 } else {
                     if (!name.endsWith(".class") && !name.endsWith(".java")) return;
+                    candidates[0]++;
                     if (!matches(root, file, name, sourcePackages)) return;
                     newName = name + SUFFIX;
                 }
                 if (plan.size() >= LIMIT) throw new IOException("待处理的 HOME 文件超过 " + LIMIT + " 个");
                 plan.add(new Item(file, root, name, newName));
             });
+        }
+        if (stats != null) {
+            stats.homeCandidates = candidates[0];
+            stats.matched = plan.size();
         }
         return plan;
     }
@@ -163,15 +208,46 @@ public final class NcHomeClassRenames {
     public static boolean segmentAllowed(Path root, Path file, boolean includeClient, boolean includePublic,
                                          boolean includePrivate) {
         Path relative = root.relativize(file);
-        for (Path part : relative) {
-            String segment = part.toString().toLowerCase(Locale.ROOT);
-            // 到 classes 根就进入包路径了，之后的段不再作为部署层级判断，避免误伤 nc.client 这类包名。
-            if ("classes".equals(segment)) break;
-            if ("client".equals(segment) && !includeClient) return false;
-            if ("public".equals(segment) && !includePublic) return false;
-            if ("private".equals(segment) && !includePrivate) return false;
+        String rel = relative.toString().replace(File.separatorChar, '/').toLowerCase(Locale.ROOT);
+        String rootName = root.getFileName() == null ? ""
+                : root.getFileName().toString().toLowerCase(Locale.ROOT);
+
+        // 先认显式目录段（老 HOME 的 modules/xxx/client|public|private/classes）。
+        // 只看 classes 之前的段，避免把 nc.client 这类包名误判成部署层级。
+        String beforeClasses = rel;
+        int classesAt = rel.indexOf("/classes/");
+        if (classesAt >= 0) {
+            beforeClasses = rel.substring(0, classesAt);
         }
-        return true;
+        if (hasSegment(beforeClasses, "client") && !includeClient) return false;
+        if (hasSegment(beforeClasses, "private") && !includePrivate) return false;
+        if (hasSegment(beforeClasses, "public") && !includePublic) return false;
+
+        // NC HOME 实际布局（用户确认）：
+        //   hotwebs/xxx/WEB-INF/classes        -> client
+        //   modules/xxx/client/classes         -> client
+        //   modules/xxx/classes                -> public
+        //   modules/xxx/META-INF/classes       -> private
+        //   external/classes                   -> public（兜底）
+        boolean client = "hotwebs".equals(rootName)
+                || beforeClasses.contains("/web-inf")
+                || hasSegment(beforeClasses, "client");
+        boolean priv = hasSegment(beforeClasses, "private")
+                || hasSegment(beforeClasses, "meta-inf");
+        if (client) return includeClient;
+        if (priv) return includePrivate;
+        // modules/xxx/classes、external 以及无法识别的目录归入 public。
+        return includePublic;
+    }
+
+    private static boolean hasSegment(String lowerSlashPath, String segment) {
+        if (lowerSlashPath.isEmpty()) {
+            return false;
+        }
+        return lowerSlashPath.equals(segment)
+                || lowerSlashPath.startsWith(segment + "/")
+                || lowerSlashPath.contains("/" + segment + "/")
+                || lowerSlashPath.endsWith("/" + segment);
     }
 
     /**

@@ -17,6 +17,7 @@ import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Consumer;
 
 /**
  * 根据工程里的src java源码， 重命名掉 home中的class文件 <br>
@@ -41,17 +42,16 @@ public class RenameHomeClassIfInProjectSrcAction extends AbstractIdeaAction {
      */
     static void openAndRun(Project project, boolean restore) {
         NcHomeClassRenameOptionsDialog dialog = new NcHomeClassRenameOptionsDialog(project, restore);
-        if (!dialog.showAndGet()) {
-            return;
-        }
-
-        List<NcHomeClassRenames.Item> selected = dialog.selectedItems();
-        if (selected.isEmpty()) {
-            LogUtil.infoAndHide("没有勾选任何文件，未执行任何操作。");
-            return;
-        }
-
-        apply(project, restore, selected);
+        Consumer<List<NcHomeClassRenames.Item>> onConfirmed = selected -> {
+            if (selected.isEmpty()) {
+                LogUtil.infoAndHide("没有勾选任何文件，未执行任何操作。");
+                return;
+            }
+            apply(project, restore, selected);
+        };
+        dialog.setOnConfirmed(onConfirmed);
+        // 非模态窗口：show() 立即返回，点「执行」时通过回调触发真正处理。
+        dialog.show();
     }
 
     /**
