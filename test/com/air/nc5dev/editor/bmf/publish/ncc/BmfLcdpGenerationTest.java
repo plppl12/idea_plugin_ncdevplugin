@@ -66,6 +66,17 @@ final class BmfLcdpGenerationTest {
             assertTrue("ExportService 带主实体前缀", pc.files.containsKey(
                     "src/private/nc/impl/sample/sample/header/HeaderExportService.java"));
         });
+        run("数字开头的主实体名加固定 C 前缀", () -> {
+            String numericModel = MODEL.replace("name=\"header\"", "name=\"00220151PfxxPlugin\"");
+            var numeric = BmfLcdpPlan.prepare(numericModel,
+                    settings(BmfLcdpPlan.Kind.DESKTOP, BmfLcdpPlan.Layout.MASTER_DETAIL),
+                    BmfDdlDialect.ORACLE);
+            assertEquals("数字开头实体名应补 C", "C00220151PfxxPlugin", BmfLcdpSources.servicePrefix(numeric));
+            assertTrue("接口类名必须合法", file(numeric, "IC00220151PfxxPluginCoreService.java").contains(
+                    "public interface IC00220151PfxxPluginCoreService"));
+            assertTrue("实现类名必须合法", file(numeric, "C00220151PfxxPluginCoreServiceImpl.java").contains(
+                    "public class C00220151PfxxPluginCoreServiceImpl"));
+        });
         run("NCC 主键使用官方 20 位 OID 格式", () -> {
             String id = BmfLcdpPublish.recordId(pc, "app");
             assertTrue("OID 必须是 20 位：" + id, id.matches("[0-9A-Z]{20}"));
@@ -240,15 +251,22 @@ final class BmfLcdpGenerationTest {
             assertContains("binds the custom group to the BMF entity", BmfLcdpPublish.registrationSql(featured),
                     "INSERT INTO bd_userdefruleref");
             assertContains("renders the native custom property type", BmfLcdpPublish.registrationSql(featured), "datatype = 56");
-            String numbering = file(featured, "BillNumbering.java");
+            assertTrue("BillNumbering 类已彻底移除",
+                    featured.files.keySet().stream().noneMatch(path -> path.endsWith("BillNumbering.java")));
+            String numbering = file(featured, "BillActionSupport4Client.java");
             assertContains("only unnumbered new bills take a number", numbering, "currentCode != null");
             assertContains("uses the platform number allocator", numbering, "getBillCode_RequiresNew(\"DEMOFEATURES\"");
             assertContains("releases a number on failure", numbering, "manager.commitWhileFailed()");
-            assertNotContains("unselected number rule is absent", file(bill, "BillActionSupport.java"), "BillNumbering");
+            assertContains("client number allocator uses ServiceLocator", numbering,
+                    "ServiceLocator.find(IBillcodeManage.class)");
+            assertNotContains("client lookup never uses NCLocator", numbering, "NCLocator");
+            assertNotContains("unselected number rule is absent", file(bill, "BillActionSupport4Client.java"),
+                    "saveWithNumbering");
             String api = file(featured, "BillOpenApiResource.java");
             assertContains("native OpenAPI resource declaration", file(featured, "sample_DEMOFEATURES.rest"),
                     "nccloud.web.sample.features.BillOpenApiResource");
-            assertContains("OpenAPI keeps BPF and numbering on save", api, "BillNumbering.save(bill, value -> process(\"SAVEBASE\"");
+            assertContains("OpenAPI keeps BPF and numbering on save", api, "saveWithNumbering(bill, value -> process(\"SAVEBASE\"");
+            assertNotContains("OpenAPI never uses NCLocator", api, "NCLocator");
             assertContains("OpenAPI prevents changes to undeclared fields", api, "known.size() != values.size()");
             assertContains("OpenAPI checks ownership of child rows", api, "existing.remove(entry.pk)");
             assertContains("OpenAPI scopes bill lookup to the calling group", api,
@@ -256,7 +274,7 @@ final class BmfLcdpGenerationTest {
             assertContains("spreadsheet feature exposes an import button", front, "Excel 导入");
             assertContains("spreadsheet feature registers an export button", BmfLcdpPublish.registrationSql(featured), "'Export'");
             assertContains("imports through the bill save script entry", file(featured, "BillSpreadsheetAction.java"),
-                    "BillActionSupport.save(record)");
+                    "BillActionSupport4Client.save(record)");
             assertContains("groups child rows by the workbook link", file(featured, "BillSpreadsheetAction.java"),
                     "children.getOrDefault(entry.getKey()");
             assertNotContains("unchecked spreadsheet is omitted", file(bill, "main/index.js"), "Excel 导入");
@@ -269,7 +287,7 @@ final class BmfLcdpGenerationTest {
             assertContains("native action interface", file(legacy, "LegacyPageAction.java"), "implements ICommonAction");
         });
         run("Bill-feature actions use SAVEBASE and SAVE through PF", () -> {
-            String support = file(bill, "BillActionSupport.java");
+            String support = file(bill, "BillActionSupport4Client.java");
             assertContains("uses configured bill type", support, "BILL_TYPE = \"20\"");
             assertContains("new and changed bills save through SAVEBASE", support, "SAVE = \"SAVEBASE\"");
             assertContains("submit uses the registered workflow action", support, "SUBMIT = \"SAVE\"");
@@ -311,7 +329,8 @@ final class BmfLcdpGenerationTest {
             assertTrue("other pages do not include unchecked printing",
                     pc.files.keySet().stream().noneMatch(path -> path.endsWith("PrintBillAction.java")));
             assertTrue("reference templates have no PF support",
-                    reference.files.keySet().stream().noneMatch(path -> path.endsWith("BillActionSupport.java")));
+                    reference.files.keySet().stream().noneMatch(path -> path.endsWith("BillActionSupport.java")
+                            || path.endsWith("BillActionSupport4Client.java")));
         });
         run("All supported databases use standard registration DML", () -> {
             for (BmfDdlDialect dialect : BmfDdlDialect.values()) {

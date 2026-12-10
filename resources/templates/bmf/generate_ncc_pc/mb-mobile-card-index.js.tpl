@@ -1,5 +1,4 @@
-/*[- 官方 mobile/ui/card/index.ftl：卡片页入口、表单/子表/底部按钮事件注册。
--]*/import { modifyMeta, pageReady } from './init';
+import { modifyMeta, pageReady } from './init';
 import { onBack } from './btnClick/backClick';
 import { onCancel } from './btnClick/cancelClick';
 import onBtnClickHead from './btnClick/headBtnClick';
@@ -11,7 +10,6 @@ import { onBtnClickFormlist } from './btnClick/rowBtnClick';
 import { AREA, SHOWMODE_CARD } from '../public/constant';
 import { pageModel } from 'nc-lightapp-mobile';
 
-/** 卡片页面入口：对应官方 pageInit(config)。 */
 export default function pageInit(config = {}) {
     pageModel.pageScope = {
         context: pageModel.getContext(),
@@ -28,7 +26,7 @@ export default function pageInit(config = {}) {
             onBeforeEvent: onBeforeEditForm,
             onAfterEvent: onAfterEditForm
         },
-        [# th:if="${hasBodies}"]// 子表区域：官方按 ui.formlist 动态注册
+        [# th:if="${hasBodies}"]
         [# th:each="area : ${bodyAreasList}"][(${area})]: {
             onAfterEvent: onAfterEditFormlist,
             onBeforeEvent: onBeforeEditFormlist,
@@ -37,7 +35,6 @@ export default function pageInit(config = {}) {
         [/][/]
         [AREA.BOTTOM_BUTTON]: { onSelect: onBtnClickHead }
         [# th:if="${flow || attachments}"],
-        // pluAppr / pluAttach 追加的操作入口
         'approveDetail': { onSelect: () => pageModel.get(AREA.FORM_AREA) },
         'attachment': { onSelect: () => pageModel.get(AREA.FORM_AREA) }
         [/]

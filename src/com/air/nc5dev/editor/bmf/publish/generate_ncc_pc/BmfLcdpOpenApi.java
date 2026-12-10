@@ -36,7 +36,10 @@ public final class BmfLcdpOpenApi {
         model.put("appCode", settings.code());
         model.put("billType", settings.billType());
         model.put("codeRule", settings.pc.codeRule);
+        model.put("codeField", JSON.toJSONString(settings.codeField()));
+        model.put("codeRuleName", JSON.toJSONString(settings.code()));
         model.put("group", plan.head.hasField("pk_group"));
+        model.put("codeOrg", plan.head.hasField("pk_org"));
         model.put("children", plan.bodies.stream().map(entity -> Map.of(
                 "className", BmfCanvasCodeGeneration.requireQualifiedName(entity.voClass(), "子实体 VO 类名"),
                 "area", JSON.toJSONString(entity.area()), "fields", fields(entity))).collect(Collectors.toList()));

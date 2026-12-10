@@ -1603,6 +1603,7 @@ public final class BmfLcdpDialog extends DialogWrapper {
         steps.add("校验 UPM 与接口注册");
         steps.add("校验目标文件冲突");
         if (execute) {
+            steps.add("校验发布");
             steps.add("执行建库脚本");
             steps.add("执行删除 SQL");
             steps.add("执行注册 SQL");
@@ -1632,31 +1633,39 @@ public final class BmfLcdpDialog extends DialogWrapper {
                             boolean overwrite, boolean backup, boolean clear, String suffix) {
         new Task.Backgroundable(project, kind + " · 发布", true) {
             private Path result;
+            private String currentStep;
+
+            private void running(String step) {
+                currentStep = step;
+                logDialog.stepRunning(step);
+            }
 
             @Override
             public void run(@NotNull ProgressIndicator indicator) {
                 try {
                     logDialog.append(execute ? "开始执行发布 SQL" : "开始生成文件");
-                    logDialog.stepRunning(execute ? "执行建库脚本" : "写入生成文件");
+                    running(execute ? "校验发布" : "写入生成文件");
                     ProgressIndicator logged = new LoggingProgressIndicator(indicator, logDialog);
                     result = BmfLcdpPublish.publishTo(outputDir, projectBase(), plan, source, overwrite, backup,
                             clear, logged, suffix);
                     if (execute) {
+                        logDialog.stepDone("校验发布");
+                        running("执行建库脚本");
                         logDialog.stepDone("执行建库脚本");
-                        logDialog.stepRunning("执行删除 SQL");
+                        running("执行删除 SQL");
                         logDialog.stepDone("执行删除 SQL");
-                        logDialog.stepRunning("执行注册 SQL");
+                        running("执行注册 SQL");
                         logDialog.stepDone("执行注册 SQL");
                     }
-                    logDialog.stepRunning("写入生成文件");
+                    running("写入生成文件");
                     logDialog.stepDone("写入生成文件");
                     if (backup) {
-                        logDialog.stepRunning("备份受影响表");
+                        running("备份受影响表");
                         logDialog.stepDone("备份受影响表");
                     }
-                    logDialog.stepRunning("回写发布历史");
+                    running("回写发布历史");
                     logDialog.stepDone("回写发布历史");
-                    logDialog.stepRunning("刷新 IDE 文件索引");
+                    running("刷新 IDE 文件索引");
                 } catch (Exception error) {
                     throw new IllegalStateException(error.getMessage(), error);
                 }
@@ -1682,7 +1691,8 @@ public final class BmfLcdpDialog extends DialogWrapper {
             public void onThrowable(@NotNull Throwable error) {
                 publishing = false;
                 logDialog.appendFailure(kind + " · 发布失败", error);
-                logDialog.stepFailed(execute ? "执行注册 SQL" : "写入生成文件", error.getMessage());
+                String failedStep = currentStep != null ? currentStep : (execute ? "校验发布" : "写入生成文件");
+                logDialog.stepFailed(failedStep, error.getMessage());
                 logDialog.finishFailure("发布失败 · 主表单已解锁，可修改后重试");
                 com.intellij.openapi.diagnostic.Logger.getInstance(BmfLcdpDialog.class).warn(kind + " · 发布失败", error);
             }

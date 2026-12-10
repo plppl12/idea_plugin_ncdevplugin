@@ -150,7 +150,7 @@ public final class BmfLcdpSources {
         register(plan, type);
     }
 
-    /** 主实体名转 Java 类名前缀：去掉 Java 标识符不允许的字符，首字母大写。 */
+    /** 主实体名转 Java 类名前缀：去掉非法字符，首字母大写；数字开头时统一补 C。 */
     public static String servicePrefix(BmfLcdpPlan plan) {
         String raw = plan.head.area();
         String cleaned = raw == null ? "" : raw.replaceAll("[^A-Za-z0-9_$]", "");
@@ -160,6 +160,9 @@ public final class BmfLcdpSources {
         }
         if (cleaned.isEmpty()) {
             cleaned = "Entity";
+        }
+        if (Character.isDigit(cleaned.charAt(0))) {
+            cleaned = "C" + cleaned;
         }
         return Character.toUpperCase(cleaned.charAt(0)) + cleaned.substring(1);
     }

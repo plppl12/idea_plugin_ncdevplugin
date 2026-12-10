@@ -446,7 +446,7 @@ public final class PublishLogDialog extends DialogWrapper {
                 return "已跳过";
             case WAIT:
             default:
-                return "等待";
+                return "未开始";
         }
     }
 
@@ -588,13 +588,13 @@ public final class PublishLogDialog extends DialogWrapper {
         finishFailure(result, "发布失败!");
     }
 
-    /** 通用失败结束：调用方可自定义标题后缀（如「导出失败!」）。 */
+    /** 通用失败结束：只把当前进行中的步骤标为失败，未开始的步骤保持「未开始」。 */
     public void finishFailure(String result, String titleSuffix) {
         running = false;
         Runnable write = () -> {
             for (int i = 0; i < stepModel.size(); i++) {
                 Step step = stepModel.get(i);
-                if (step.status == StepStatus.RUNNING || step.status == StepStatus.WAIT) {
+                if (step.status == StepStatus.RUNNING) {
                     step.status = StepStatus.FAILED;
                     stepModel.set(i, step);
                 }

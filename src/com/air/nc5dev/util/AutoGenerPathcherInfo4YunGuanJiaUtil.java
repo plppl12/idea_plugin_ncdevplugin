@@ -57,6 +57,7 @@ public class AutoGenerPathcherInfo4YunGuanJiaUtil {
     public void run(String dir, String name, boolean ncc, ExportContentVO contentVO) throws Throwable {
         File root = new File(dir);
         if (!root.isDirectory()) {
+            logToTask(contentVO, "生成云管家描述文件错误：不是目录，" + root.getPath());
             LogUtil.error("生成云管家描述文件错误: not dir , exit." + root.getPath());
             return;
         }
@@ -65,6 +66,7 @@ public class AutoGenerPathcherInfo4YunGuanJiaUtil {
             readme(dir, name, root, contentVO);
         } catch (Throwable e) {
             e.printStackTrace();
+            logToTask(contentVO, "生成 readme.txt 失败：" + e.getMessage());
             LogUtil.error(e.getMessage(), e);
         }
 
@@ -72,6 +74,7 @@ public class AutoGenerPathcherInfo4YunGuanJiaUtil {
             packmetadata(dir, name, root, contentVO);
         } catch (Throwable e) {
             e.printStackTrace();
+            logToTask(contentVO, "生成 packmetadata.xml 失败：" + e.getMessage());
             LogUtil.error(e.getMessage(), e);
         }
 
@@ -79,23 +82,40 @@ public class AutoGenerPathcherInfo4YunGuanJiaUtil {
             installpatch(dir, name, root, contentVO);
         } catch (Throwable e) {
             e.printStackTrace();
+            logToTask(contentVO, "生成 installpatch.xml 失败：" + e.getMessage());
             LogUtil.error(e.getMessage(), e);
         }
     }
 
+    private static void logToTask(ExportContentVO contentVO, String message) {
+        if (contentVO != null && contentVO.logSink != null) contentVO.logSink.accept(message);
+    }
+
+    /** XML 文本转义，但保留中文原文，避免补丁名里的「前端/后端」变成数字实体。 */
+    private static String xmlText(String value) {
+        return Objects.toString(value, "")
+                .replace("&", "&amp;")
+                .replace("<", "&lt;")
+                .replace(">", "&gt;")
+                .replace("\"", "&quot;")
+                .replace("'", "&apos;");
+    }
+
     public void installpatch(String dir, String name, File root, ExportContentVO contentVO) throws IOException {
+        prepareIdentity(name);
         File[] replacements = new File(dir, "replacement").listFiles(File::isDirectory);
         List<String> folders = replacements == null ? List.of() : Arrays.stream(replacements)
                 .map(File::getName).filter(folder -> !"sql".equalsIgnoreCase(folder))
                 .map(CodeTemplates::xml).collect(Collectors.toList());
-        outputString2File(new File(dir, "installpatch.xml"),
-                CodeTemplates.render("patcher/yungu/installpatch.xml", Map.of("folders", folders)));
+        String xml = CodeTemplates.render("patcher/yungu/installpatch.xml", Map.of(
+                "folders", folders, "name", xmlText(fullname)));
+        writeDescription(dir, "installpatch.xml", xml, contentVO);
     }
 
     public void packmetadata(String dir, String name, File root, ExportContentVO contentVO) throws IOException {
         prepareIdentity(name);
         String xml = CodeTemplates.render("patcher/yungu/packmetadata.xml", Map.of(
-                "name", CodeTemplates.xml(fullname), "id", CodeTemplates.xml(no),
+                "name", xmlText(fullname), "id", CodeTemplates.xml(no),
                 "date", CodeTemplates.xml(Objects.toString(date, "")),
                 "applyVersion", CodeTemplates.xml(Objects.toString(applyVersion, "")),
                 "department", CodeTemplates.xml(Objects.toString(department, "")),
@@ -127,7 +147,9 @@ public class AutoGenerPathcherInfo4YunGuanJiaUtil {
         File out = new File(dir, filename);
         if (contentVO != null && contentVO.indicator != null) {
             contentVO.indicator.setText("云管家信息文件：" + out.getPath());
-            LogUtil.infoAndHide("云管家信息文件，输出路径：" + out.getPath());
+            String message = "云管家信息文件，输出路径：" + out.getPath();
+            if (contentVO.logSink != null) contentVO.logSink.accept(message);
+            else LogUtil.infoAndHide(message);
         }
         outputString2File(out, contents);
     }

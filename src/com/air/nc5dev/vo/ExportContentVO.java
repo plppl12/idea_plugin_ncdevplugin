@@ -142,12 +142,6 @@ public class ExportContentVO {
      * 前端包只包含 hotwebs/nccloud/resources，后端包包含其余全部内容。
      */
     public boolean splitFrontBackend = false;
-    /** 拆分导出当前阶段：frontend / backend；不写入配置文件。 */
-    @com.alibaba.fastjson.annotation.JSONField(serialize = false, deserialize = false)
-    public transient String splitPass;
-    /** 拆分导出已自行处理 ZIP 与目录清理，调用方不要重复打包。 */
-    @com.alibaba.fastjson.annotation.JSONField(serialize = false, deserialize = false)
-    public transient boolean splitManaged;
     /**
      * 是否打包zip后删除导出的原始补丁文件夹
      */

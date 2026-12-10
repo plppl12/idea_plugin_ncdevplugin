@@ -189,7 +189,7 @@ public final class BillSpreadsheetAction implements ICommonAction {
                 SuperVO record = entry.getValue();
 [/]
 [# th:if="${bill}"]
-                BillActionSupport.save(record);
+                BillActionSupport4Client.save(record);
 [/]
 [# th:unless="${bill}"]
                 MDPersistenceService.lookupPersistenceService().saveBill(record);

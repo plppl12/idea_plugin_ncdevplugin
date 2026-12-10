@@ -1,7 +1,10 @@
-/*[- 通过单据类型和聚合 VO 调用 NC 平台流程动作。
--]*/import java.lang.reflect.Array;
+/*[- 通过单据类型和聚合 VO 调用 NC 平台流程动作；客户端一律用 ServiceLocator 获取 EJB。 -]*/import java.lang.reflect.Array;
 import java.util.HashMap;
 import java.util.Map;
+[# th:if="${codeRule}"]import nc.bs.framework.common.InvocationInfoProxy;
+import nc.pub.billcode.itf.IBillcodeManage;
+import nc.vo.pub.CircularlyAccessibleValueObject;
+[/]
 import nc.itf.uap.pf.IPFBusiAction;
 import nc.md.persist.framework.MDPersistenceService;
 import nc.vo.pub.AggregatedValueObject;
@@ -10,7 +13,7 @@ import nccloud.framework.service.ServiceLocator;
 [# th:unless="${legacy}"]import nccloud.web.codeplatform.framework.action.base.RequestDTO;
 [/]
 
-final class BillActionSupport {
+final class BillActionSupport4Client {
     static final Class<[(${aggregateClass})]> BILL_CLASS = [(${aggregateClass})].class;
     private static final String BILL_TYPE = "[(${billType})]";
     private static final String SAVE = "SAVEBASE";
@@ -19,12 +22,12 @@ final class BillActionSupport {
     static final String APPROVE = "APPROVE";
     static final String UNAPPROVE = "UNAPPROVE";
 
-    private BillActionSupport() {
+    private BillActionSupport4Client() {
     }
 
     static AggregatedValueObject save(AggregatedValueObject bill) throws BusinessException {
 [# th:if="${codeRule}"]
-        Object result = BillNumbering.save(bill, numbered -> dispatch(SAVE, numbered, null));
+        Object result = saveWithNumbering(bill, numbered -> dispatch(SAVE, numbered, null));
 [/]
 [# th:unless="${codeRule}"]
         Object result = dispatch(SAVE, bill, null);
@@ -37,6 +40,65 @@ final class BillActionSupport {
         }
         return BILL_CLASS.cast(result);
     }
+
+[# th:if="${codeRule}"]
+    @FunctionalInterface
+    private interface SaveOperation {
+        Object save(AggregatedValueObject bill) throws BusinessException;
+    }
+
+    private static Object saveWithNumbering(AggregatedValueObject bill, SaveOperation operation)
+            throws BusinessException {
+        CircularlyAccessibleValueObject head = bill.getParentVO();
+        String field = [(${codeField})];
+        String pk = head.getPrimaryKey();
+        Object currentCode = head.getAttributeValue(field);
+        if ((pk != null && !pk.trim().isEmpty()) || (currentCode != null && !currentCode.toString().trim().isEmpty())) {
+            return operation.save(bill);
+        }
+        String group = InvocationInfoProxy.getInstance().getGroupId();
+[/]
+[# th:if="${codeRule and codeGroup}"]
+        Object billGroup = head.getAttributeValue("pk_group");
+        if (billGroup != null && !billGroup.equals(group)) {
+            throw new BusinessException("单据集团与当前集团不一致");
+        }
+[/]
+[# th:if="${codeRule}"]
+        if (group == null || group.trim().isEmpty()) {
+            throw new BusinessException("取号前需要确定当前集团");
+        }
+        String org = group;
+[/]
+[# th:if="${codeRule and codeOrg}"]
+        Object billOrg = head.getAttributeValue("pk_org");
+        if (billOrg != null && !billOrg.toString().trim().isEmpty()) {
+            org = billOrg.toString();
+        }
+[/]
+[# th:if="${codeRule}"]
+        IBillcodeManage manager = ServiceLocator.find(IBillcodeManage.class);
+        Object result;
+        try {
+            String code = manager.getBillCode_RequiresNew([(${codeRuleName})], group, org, bill);
+            if (code == null || code.trim().isEmpty()) {
+                throw new BusinessException("编码规则未返回编号");
+            }
+            head.setAttributeValue(field, code);
+            result = operation.save(bill);
+        } catch (BusinessException | RuntimeException error) {
+            head.setAttributeValue(field, currentCode);
+            try {
+                manager.commitWhileFailed();
+            } catch (BusinessException cleanup) {
+                error.addSuppressed(cleanup);
+            }
+            throw error;
+        }
+        manager.commitWhileSuccess();
+        return result;
+    }
+[/]
 
     static Object executeSaved(String action, [(${requestType})] request) throws BusinessException {
         Map<String, String> timestamps = request.getTsMap();

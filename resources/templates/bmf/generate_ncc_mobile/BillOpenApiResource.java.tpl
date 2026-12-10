@@ -11,7 +11,7 @@ import javax.ws.rs.POST;
 import javax.ws.rs.Path;
 import javax.ws.rs.Produces;
 import nc.bs.framework.common.InvocationInfoProxy;
-import nc.bs.framework.common.NCLocator;
+import nc.pub.billcode.itf.IBillcodeManage;
 import nc.itf.uap.pf.IPFBusiAction;
 import nc.md.persist.framework.MDPersistenceService;
 import nc.vo.pub.AggregatedValueObject;
@@ -20,6 +20,7 @@ import nc.vo.pub.CircularlyAccessibleValueObject;
 import nc.vo.pub.SuperVO;
 import nc.vo.pub.VOStatus;
 import nccloud.api.rest.utils.ResultMessageUtil;
+import nccloud.framework.service.ServiceLocator;
 import nccloud.web.action.DataPermissionAction;
 import nccloud.ws.rest.resource.AbstractNCCRestResource;
 import org.json.JSONString;
@@ -73,7 +74,7 @@ public final class [(${type})] extends AbstractNCCRestResource {
             permission(insert ? "add" : "edit", head);
             mergeChildren(bill, input.rows);
 [# th:if="${codeRule}"]
-            Object result = BillNumbering.save(bill, value -> process("SAVEBASE", value));
+            Object result = saveWithNumbering(bill, value -> process("SAVEBASE", value));
 [/]
 [# th:unless="${codeRule}"]
             Object result = process("SAVEBASE", bill);
@@ -154,8 +155,55 @@ public final class [(${type})] extends AbstractNCCRestResource {
         action.dealValidationException(action.checkDataPermission("[(${appCode})]", operation, operation, new Object[]{head}));
     }
 
+    @FunctionalInterface
+    private interface SaveOperation {
+        Object save(AggregatedValueObject bill) throws BusinessException;
+    }
+
+    private static Object saveWithNumbering(AggregatedValueObject bill, SaveOperation operation)
+            throws BusinessException {
+        CircularlyAccessibleValueObject head = bill.getParentVO();
+        String field = [(${codeField})];
+        String pk = head.getPrimaryKey();
+        Object currentCode = head.getAttributeValue(field);
+        if ((pk != null && !pk.trim().isEmpty()) || (currentCode != null && !currentCode.toString().trim().isEmpty())) {
+            return operation.save(bill);
+        }
+        String group = InvocationInfoProxy.getInstance().getGroupId();
+        if (group == null || group.trim().isEmpty()) {
+            throw new BusinessException("取号前需要确定当前集团");
+        }
+        String org = group;
+[# th:if="${codeOrg}"]
+        Object billOrg = head.getAttributeValue("pk_org");
+        if (billOrg != null && !billOrg.toString().trim().isEmpty()) {
+            org = billOrg.toString();
+        }
+[/]
+        IBillcodeManage manager = ServiceLocator.find(IBillcodeManage.class);
+        Object result;
+        try {
+            String code = manager.getBillCode_RequiresNew([(${codeRuleName})], group, org, bill);
+            if (code == null || code.trim().isEmpty()) {
+                throw new BusinessException("编码规则未返回编号");
+            }
+            head.setAttributeValue(field, code);
+            result = operation.save(bill);
+        } catch (BusinessException | RuntimeException error) {
+            head.setAttributeValue(field, currentCode);
+            try {
+                manager.commitWhileFailed();
+            } catch (BusinessException cleanup) {
+                error.addSuppressed(cleanup);
+            }
+            throw error;
+        }
+        manager.commitWhileSuccess();
+        return result;
+    }
+
     private static Object process(String action, AggregatedValueObject bill) throws BusinessException {
-        return NCLocator.getInstance().lookup(IPFBusiAction.class).processAction(action, BILL_TYPE, null, bill, null, new HashMap<>());
+        return ServiceLocator.find(IPFBusiAction.class).processAction(action, BILL_TYPE, null, bill, null, new HashMap<>());
     }
 
     private static <T extends SuperVO> void applyFields(T target, Class<T> type, Map<String, Object> values, String[] fields)

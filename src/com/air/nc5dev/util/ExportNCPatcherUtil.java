@@ -64,6 +64,7 @@ import java.util.Properties;
 import java.util.Random;
 import java.util.Scanner;
 import java.util.Set;
+import java.util.UUID;
 import java.util.jar.JarEntry;
 import java.util.jar.JarOutputStream;
 
@@ -120,7 +121,8 @@ public class ExportNCPatcherUtil {
                     , new File(new File(pro.getBasePath(), ".idea"), "ExportContentVO.json")
             );
         } catch (Throwable e) {
-            e.printStackTrace();
+            log(contentVO, "保存导出配置失败：" + e.getMessage());
+            LogUtil.error("保存导出配置失败", e);
         }
     }
 
@@ -155,10 +157,6 @@ public class ExportNCPatcherUtil {
      * @Param [outPath, project] 输出文件夹，项目对象
      */
     public static final void export(@NotNull ExportContentVO contentVO) {
-        if (contentVO.isSplitFrontBackend()) {
-            exportSplit(contentVO, null, java.util.Collections.emptySet());
-            return;
-        }
         exportOnce(contentVO);
     }
 
@@ -176,116 +174,113 @@ public class ExportNCPatcherUtil {
     }
 
     /**
-     * 前后端独立补丁：同一批导出项跑两遍，前端只保留 hotwebs/nccloud/resources，
-     * 后端关闭前端资源与前端构建，其余导出项保持用户勾选。
+     * 前后端独立补丁：必须在原逻辑完整导出、完整压缩成功之后调用。
+     * 直接从完整补丁目录复制文件，不再重跑导出链，避免 modules 目录被转换/清理后找不到。
      */
-    private static void exportSplit(@NotNull ExportContentVO options, Map<String, String> selection,
-                                    Set<String> predicted) {
-        File originalOut = new File(options.outPath).getAbsoluteFile();
-        File parent = originalOut.getParentFile();
-        String moduleFolder = originalOut.getName();
-        String patchName = StrUtil.isNotBlank(options.name) ? options.name : moduleFolder;
-        patchName = patchName.replaceAll("[\\\\/:*?\"<>|]", "_");
+    public static java.util.List<File> splitExportedPatch(@NotNull ExportContentVO options, File fullPatchRoot)
+            throws IOException {
+        if (fullPatchRoot == null || !fullPatchRoot.isDirectory()) {
+            throw new IOException("完整补丁目录不存在，无法拆分前后端补丁：" + fullPatchRoot);
+        }
+        File parent = fullPatchRoot.getAbsoluteFile().getParentFile();
+        String baseName = StrUtil.isNotBlank(options.name) ? options.name : fullPatchRoot.getName();
+        baseName = baseName.replaceAll("[\\\\/:*?\"<>|]", "_");
 
-        boolean oldSql = options.exportSql;
-        boolean oldResources = options.exportResources;
-        boolean oldReNpm = options.reNpmBuild;
-        boolean oldModules = options.exportModules;
-        boolean oldClient = options.exportHotwebsClass;
-        boolean oldUpm = options.exportModuleMeteinfo;
-        boolean oldModuleResources = options.exportModuleResources;
-        boolean oldModuleLib = options.exportModuleLib;
-        boolean oldMetadata = options.exportModuleMetadata;
-        boolean oldObfuscate = options.reWriteSourceFile;
-        String originalOutPath = options.outPath;
-        options.splitManaged = true;
+        java.util.List<File> zips = new ArrayList<>();
+        for (boolean frontend : new boolean[]{true, false}) {
+            options.indicator.checkCanceled();
+            File tempRoot = new File(parent, baseName + (frontend ? "-前端" : "-后端"));
+            if (tempRoot.exists()) FileUtil.del(tempRoot);
+            FileUtil.mkdir(tempRoot);
+            options.indicator.setText(frontend ? "生成前端独立补丁..." : "生成后端独立补丁...");
+            copyPatchSubset(fullPatchRoot, fullPatchRoot, tempRoot, frontend);
+            writeSplitPatchDescriptors(options, tempRoot, frontend);
 
+            File zip = new File(parent, tempRoot.getName() + ".zip");
+            if (zip.exists()) FileUtil.del(zip);
+            options.indicator.setText("压缩补丁 " + zip.getName());
+            ZipUtil.zip(tempRoot);
+            log(options, "拆分补丁生成：" + zip.getPath());
+            zips.add(zip);
+            if (options.isDeleteDir() && tempRoot.exists()) FileUtil.del(tempRoot);
+        }
+        return zips;
+    }
+
+    /**
+     * 拆分后的前后端包都是独立补丁：各自生成云管家三件套并使用新的补丁 ID。
+     * 不改写 options.no，避免污染本次导出的完整补丁编号。
+     */
+    private static void writeSplitPatchDescriptors(@NotNull ExportContentVO options, File patchRoot,
+                                                   boolean frontend) throws IOException {
+        String kind = frontend ? "前端" : "后端";
+        // 拆分包目录名已经带 -前端 / -后端，描述文件里的补丁名必须同步区分。
+        String patchName = patchRoot.getName();
+        String patchId = UUID.randomUUID().toString();
+        // 云管家描述文件按当前子包的实际目录生成，installpatch.xml 只安装该包包含的内容。
         try {
-            for (boolean frontend : new boolean[]{true, false}) {
-                options.indicator.checkCanceled();
-                options.splitPass = frontend ? "frontend" : "backend";
-                applySplitFlags(options, frontend, oldSql, oldResources, oldReNpm, oldModules, oldClient,
-                        oldUpm, oldModuleResources, oldModuleLib, oldMetadata, oldObfuscate);
+            new AutoGenerPathcherInfo4YunGuanJiaUtil()
+                    .setV(options.getV())
+                    .setNo(patchId)
+                    .setApplyVersion(options.getApplyVersion())
+                    .setDepartment(options.getDepartment())
+                    .setProvider(options.getProvider())
+                    .setDeploy(options.isDeploy())
+                    .setAppleyjar(options.isAppleyjar())
+                    .run(patchRoot.getAbsolutePath(), patchName,
+                            NcVersionEnum.isNCCOrBIP(options.ncVersion), options);
+        } catch (Throwable error) {
+            throw new IOException("生成" + (frontend ? "前端" : "后端") + "独立补丁云管家描述文件失败", error);
+        }
 
-                File passRoot = new File(parent, patchName + (frontend ? "-前端" : "-后端"));
-                if (passRoot.exists()) FileUtil.del(passRoot);
-                File passOut = new File(passRoot, moduleFolder);
-                options.outPath = passOut.getPath();
-                options.indicator.setText(frontend ? "生成前端独立补丁包..." : "生成后端独立补丁包...");
-
-                Map<String, String> passSelection = splitSelection(selection, frontend);
-                Set<String> passPredicted = frontend ? predicted : java.util.Collections.emptySet();
-                if (passSelection == null) {
-                    exportOnce(options);
-                } else {
-                    exportSelectedOnce(options, passSelection, passPredicted);
-                }
-
-                if (options.zip) {
-                    options.indicator.setText("压缩补丁 " + passRoot.getName() + ".zip");
-                    File zip = ZipUtil.zip(passRoot);
-                    log(options, "拆分补丁生成：" + zip.getPath());
-                }
-                if (options.deleteDir && passRoot.exists()) FileUtil.del(passRoot);
+        for (String filename : new String[]{"packmetadata.xml", "installpatch.xml", "readme.txt"}) {
+            File descriptor = new File(patchRoot, filename);
+            if (!descriptor.isFile()) {
+                throw new IOException(kind + "独立补丁缺少云管家描述文件：" + descriptor.getPath());
             }
-        } catch (IOException error) {
-            throw new java.io.UncheckedIOException("拆分补丁导出失败", error);
-        } finally {
-            options.outPath = originalOutPath;
-            options.splitPass = null;
-            options.exportSql = oldSql;
-            options.exportResources = oldResources;
-            options.reNpmBuild = oldReNpm;
-            options.exportModules = oldModules;
-            options.exportHotwebsClass = oldClient;
-            options.exportModuleMeteinfo = oldUpm;
-            options.exportModuleResources = oldModuleResources;
-            options.exportModuleLib = oldModuleLib;
-            options.exportModuleMetadata = oldMetadata;
-            options.reWriteSourceFile = oldObfuscate;
-            options.getOutFiles().clear();
+        }
+        log(options, kind + "独立补丁名称：" + patchName + "，编号：" + patchId);
+    }
+
+    /** 从完整补丁根目录复制前端或后端文件子集；只创建实际需要的目录。 */
+    private static void copyPatchSubset(File root, File directory, File targetRoot, boolean frontend)
+            throws IOException {
+        File[] children = directory.listFiles();
+        if (children == null) return;
+        for (File child : children) {
+            String relative = root.toPath().relativize(child.toPath()).toString().replace('\\', '/');
+            boolean keep = frontend ? isFrontendBranch(relative) : !isFrontendResourcePath(relative);
+            if (!keep) continue;
+            File destination = new File(targetRoot, relative);
+            if (child.isDirectory()) {
+                FileUtil.mkdir(destination);
+                copyPatchSubset(root, child, targetRoot, frontend);
+            } else {
+                File parent = destination.getParentFile();
+                if (parent != null) FileUtil.mkdir(parent);
+                FileUtil.copy(child, destination, true);
+            }
         }
     }
 
-    private static void applySplitFlags(ExportContentVO options, boolean frontend, boolean oldSql,
-                                        boolean oldResources, boolean oldReNpm, boolean oldModules,
-                                        boolean oldClient, boolean oldUpm, boolean oldModuleResources,
-                                        boolean oldModuleLib, boolean oldMetadata, boolean oldObfuscate) {
-        if (frontend) {
-            options.exportSql = false;
-            options.exportResources = true;
-            options.reNpmBuild = oldReNpm;
-            options.exportModules = false;
-            options.exportHotwebsClass = false;
-            options.exportModuleMeteinfo = false;
-            options.exportModuleResources = false;
-            options.exportModuleLib = false;
-            options.exportModuleMetadata = false;
-            options.reWriteSourceFile = false;
-        } else {
-            options.exportSql = oldSql;
-            options.exportResources = false;
-            options.reNpmBuild = false;
-            options.exportModules = oldModules;
-            options.exportHotwebsClass = oldClient;
-            options.exportModuleMeteinfo = oldUpm;
-            options.exportModuleResources = oldModuleResources;
-            options.exportModuleLib = oldModuleLib;
-            options.exportModuleMetadata = oldMetadata;
-            options.reWriteSourceFile = oldObfuscate;
+    /** 真正的 resources 路径（含云管家 replacement 前缀），不含祖先目录。 */
+    private static boolean isFrontendResourcePath(String relative) {
+        String path = relative == null ? "" : relative.replace('\\', '/');
+        String[] roots = {"hotwebs/nccloud/resources", "replacement/hotwebs/nccloud/resources"};
+        for (String root : roots) {
+            if (path.equals(root) || path.startsWith(root + "/")) return true;
         }
+        return false;
     }
 
-    private static Map<String, String> splitSelection(Map<String, String> selection, boolean frontend) {
-        if (selection == null) return null;
-        Map<String, String> result = new LinkedHashMap<>();
-        for (Map.Entry<String, String> entry : selection.entrySet()) {
-            String path = entry.getKey().replace('\\', '/');
-            boolean isFrontend = path.startsWith("hotwebs/nccloud/resources/")
-                    || path.startsWith("replacement/hotwebs/nccloud/resources/");
-            if (isFrontend == frontend) result.put(entry.getKey(), entry.getValue());
+    /** 前端分支：hotwebs/nccloud/resources（含云管家 replacement 前缀）及其祖先目录。 */
+    private static boolean isFrontendBranch(String relative) {
+        String path = relative == null ? "" : relative.replace('\\', '/');
+        String[] roots = {"hotwebs/nccloud/resources", "replacement/hotwebs/nccloud/resources"};
+        for (String root : roots) {
+            if (path.equals(root) || path.startsWith(root + "/") || root.startsWith(path + "/")) return true;
         }
-        return result;
+        return false;
     }
 
     private static void finishExport(ExportContentVO contentVO) {
@@ -451,10 +446,6 @@ public class ExportNCPatcherUtil {
 
     public static void exportSelected(ExportContentVO options, Map<String, String> selection,
                                       Set<String> predicted) throws IOException {
-        if (options.isSplitFrontBackend()) {
-            exportSplit(options, selection, predicted);
-            return;
-        }
         exportSelectedOnce(options, selection, predicted);
     }
 

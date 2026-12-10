@@ -1368,6 +1368,7 @@ public final class BmfLcdpPublish {
                 }
             }
             throw new IllegalStateException(stage + "失败 · " + error.getMessage()
+                    + missingTableHint(error)
                     + (script == null ? "" : "\n发布记录：" + script)
                     + (created.isEmpty() ? "" : "\n已建表：" + String.join("、", created))
                     + (backups.isEmpty() ? "" : "\n已创建备份表：" + String.join("、", backups)), error);
@@ -1541,6 +1542,20 @@ public final class BmfLcdpPublish {
                 }
             }
         }
+    }
+
+    /** ORA-00942 给出可执行的排查提示，避免只把原始 JDBC 错误抛给用户。 */
+    private static String missingTableHint(Throwable error) {
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            boolean missing = cause instanceof java.sql.SQLException
+                    && ((java.sql.SQLException) cause).getErrorCode() == 942;
+            String message = cause.getMessage();
+            if (missing || (message != null && message.contains("ORA-00942"))) {
+                return "\n提示：当前连接 schema 下找不到 NCC 业务表（如 sm_appregister / bd_billtype）。"
+                        + "请确认选择的是 NCC/YONPROD 业务库数据源，且连接用户指向业务表所在 schema。";
+            }
+        }
+        return "";
     }
 
     public static Connection connect(NCDataSourceVO source) throws SQLException {

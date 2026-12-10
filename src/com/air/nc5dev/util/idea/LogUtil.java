@@ -4,6 +4,8 @@ import com.air.nc5dev.service.ui.IMeassgeConsole;
 import com.intellij.execution.ui.ConsoleViewContentType;
 import com.intellij.openapi.diagnostic.Logger;
 
+import java.util.function.Consumer;
+
 /**
  * 消息日志 console 工具方法 <br/>
  * <br/>
@@ -16,6 +18,26 @@ import com.intellij.openapi.diagnostic.Logger;
  */
 public class LogUtil {
     public static final Logger LOGGER = Logger.getInstance(LogUtil.class);
+
+    /**
+     * 任务级日志镜像：导出补丁等长时间任务运行时，把信息日志同步回灌到步骤进度窗。
+     * 只在任务执行期间设置，结束后必须清空，避免污染其他功能。
+     */
+    private static volatile Consumer<String> mirrorSink;
+
+    public static void setMirrorSink(Consumer<String> sink) {
+        mirrorSink = sink;
+    }
+
+    private static void mirror(String msg) {
+        Consumer<String> sink = mirrorSink;
+        if (sink == null || msg == null || msg.isEmpty()) return;
+        try {
+            sink.accept(msg);
+        } catch (Throwable ignored) {
+            // 日志镜像失败不能影响主流程。
+        }
+    }
 
 
     public static void debug(String msg) {
@@ -39,6 +61,7 @@ public class LogUtil {
     }
 
     public static void info(String msg) {
+        mirror(msg);
         IMeassgeConsole service = ProjectUtil.getService(IMeassgeConsole.class, ProjectUtil.getDefaultProject());
         if (service == null) {
             LOGGER.info("com.air.nc5dev.util.idea.ProjectUtil.getService(java.lang.Class<T>) null for msg: " + msg);
@@ -49,6 +72,7 @@ public class LogUtil {
     }
 
     public static void output(String msg) {
+        mirror(msg);
         IMeassgeConsole service = ProjectUtil.getService(IMeassgeConsole.class, ProjectUtil.getDefaultProject());
         if (service == null) {
             LOGGER.info("com.air.nc5dev.util.idea.ProjectUtil.getService(java.lang.Class<T>) null for msg: " + msg);
@@ -59,6 +83,7 @@ public class LogUtil {
     }
 
     public static void infoAndHide(String msg) {
+        mirror(msg);
         IMeassgeConsole service = ProjectUtil.getService(IMeassgeConsole.class, ProjectUtil.getDefaultProject());
         if (service == null) {
             LOGGER.info("com.air.nc5dev.util.idea.ProjectUtil.getService(java.lang.Class<T>) null for msg: " + msg);

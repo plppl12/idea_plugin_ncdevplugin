@@ -7,8 +7,8 @@
             if (converted instanceof Object[] && ((Object[]) converted).length == 1) {
                 converted = ((Object[]) converted)[0];
             }
-            if (!BillActionSupport.BILL_CLASS.isInstance(converted)) {
+            if (!BillActionSupport4Client.BILL_CLASS.isInstance(converted)) {
                 throw new BusinessException("每次保存需要传入一张与元数据匹配的单据");
             }
-            AggregatedValueObject saved = BillActionSupport.save(BillActionSupport.BILL_CLASS.cast(converted));
+            AggregatedValueObject saved = BillActionSupport4Client.save(BillActionSupport4Client.BILL_CLASS.cast(converted));
             return buildResult(param, param.getBillCard().getHead() != null, null, saved);

@@ -30,15 +30,10 @@ public final class BmfLcdpBillActions {
             }
         }
         if (plan.settings.java()) {
-            if (plan.settings.pc.codeRule) {
-                BmfLcdpSources.publicJavaFile(plan, "BillNumbering", BmfLcdpTemplates.render("generate_ncc_pc", "BillNumbering.java", Map.of(
-                        "codeField", JSON.toJSONString(plan.settings.codeField()), "codeRuleName", JSON.toJSONString(plan.settings.code()),
-                        "codeGroup", plan.head.hasField("pk_group"), "codeOrg", plan.head.hasField("pk_org"))));
-            }
             if (plan.settings.pc.openApi) {
                 BmfLcdpOpenApi.generate(plan);
             }
-            BmfLcdpSources.javaFile(plan, "BillActionSupport", support(plan), false);
+            BmfLcdpSources.javaFile(plan, "BillActionSupport4Client", support(plan), false);
             action(plan, "SaveBillAction", null);
             action(plan, "SubmitBillAction", "SUBMIT");
             action(plan, "WithdrawBillAction", "WITHDRAW");
@@ -57,7 +52,10 @@ public final class BmfLcdpBillActions {
         return BmfLcdpTemplates.render("generate_ncc_pc", "BillActionSupport.java", Map.of("aggregateClass", plan.aggregateClass,
                 "billType", plan.settings.billType(), "legacy", plan.legacyRuntime,
                 "requestType", plan.legacyRuntime ? "LegacyPageAction.Request" : "RequestDTO",
-                "codeRule", plan.settings.pc.codeRule));
+                "codeRule", plan.settings.pc.codeRule,
+                "codeField", JSON.toJSONString(plan.settings.codeField()),
+                "codeRuleName", JSON.toJSONString(plan.settings.code()),
+                "codeGroup", plan.head.hasField("pk_group"), "codeOrg", plan.head.hasField("pk_org")));
     }
 
     private static void action(BmfLcdpPlan plan, String type, String savedAction) {

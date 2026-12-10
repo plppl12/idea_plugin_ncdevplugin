@@ -26,6 +26,6 @@ public final class [(${actionClass})] extends BaseAction {
             throw new BusinessException("缺少单据动作参数");
         }
 [/]
-[# th:if="${save}"][(${saveBody})][/][# th:unless="${save}"]        return BillActionSupport.executeSaved(BillActionSupport.[(${savedAction})], param);
+[# th:if="${save}"][(${saveBody})][/][# th:unless="${save}"]        return BillActionSupport4Client.executeSaved(BillActionSupport4Client.[(${savedAction})], param);
 [/]    }
 }

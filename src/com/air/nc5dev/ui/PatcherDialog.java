@@ -29,6 +29,7 @@ import com.google.common.collect.Lists;
 import com.intellij.openapi.actionSystem.AnActionEvent;
 import com.intellij.openapi.actionSystem.LangDataKeys;
 import com.intellij.openapi.module.Module;
+import com.intellij.openapi.application.ModalityState;
 import com.intellij.openapi.progress.ProgressIndicator;
 import com.intellij.openapi.progress.ProgressManager;
 import com.intellij.openapi.progress.Task;
@@ -95,6 +96,7 @@ import java.sql.Connection;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 /***
@@ -1263,6 +1265,61 @@ public class PatcherDialog extends DialogWrapper {
         return steps;
     }
 
+    /**
+     * 把导出链里所有 setText/setText2 的过程文本同步回灌到步骤日志窗，
+     * 同时保持 IDEA 原生进度条行为不变。
+     */
+    private static final class LoggingProgressIndicator implements ProgressIndicator {
+        private final ProgressIndicator delegate;
+        private final Consumer<String> sink;
+        private String lastText;
+        private String lastText2;
+
+        private LoggingProgressIndicator(ProgressIndicator delegate, Consumer<String> sink) {
+            this.delegate = delegate;
+            this.sink = sink;
+        }
+
+        private void emit(String text, boolean secondary) {
+            if (text == null || text.isEmpty()) return;
+            if (secondary) {
+                if (text.equals(lastText2)) return;
+                lastText2 = text;
+                sink.accept("    " + text);
+            } else {
+                if (text.equals(lastText)) return;
+                lastText = text;
+                sink.accept(text);
+            }
+        }
+
+        @Override public void start() { delegate.start(); }
+        @Override public void stop() { delegate.stop(); }
+        @Override public boolean isRunning() { return delegate.isRunning(); }
+        @Override public void cancel() { delegate.cancel(); }
+        @Override public boolean isCanceled() { return delegate.isCanceled(); }
+        @Override public void setText(String text) { delegate.setText(text); emit(text, false); }
+        @Override public String getText() { return delegate.getText(); }
+        @Override public void setText2(String text) { delegate.setText2(text); emit(text, true); }
+        @Override public String getText2() { return delegate.getText2(); }
+        @Override public double getFraction() { return delegate.getFraction(); }
+        @Override public void setFraction(double fraction) { delegate.setFraction(fraction); }
+        @Override public void pushState() { delegate.pushState(); }
+        @Override public void popState() { delegate.popState(); }
+        @Override public void startNonCancelableSection() { delegate.startNonCancelableSection(); }
+        @Override public void finishNonCancelableSection() { delegate.finishNonCancelableSection(); }
+        @Override public boolean isModal() { return delegate.isModal(); }
+        @Override public ModalityState getModalityState() { return delegate.getModalityState(); }
+        @Override public void setModalityProgress(ProgressIndicator modalityProgress) {
+            delegate.setModalityProgress(modalityProgress);
+        }
+        @Override public boolean isIndeterminate() { return delegate.isIndeterminate(); }
+        @Override public void setIndeterminate(boolean indeterminate) { delegate.setIndeterminate(indeterminate); }
+        @Override public void checkCanceled() { delegate.checkCanceled(); }
+        @Override public boolean isPopupWasShown() { return delegate.isPopupWasShown(); }
+        @Override public boolean isShowing() { return delegate.isShowing(); }
+    }
+
     private boolean startExport(ExportContentVO contentVO, Map<String, String> selection, boolean frontendSelected,
                                 Set<String> predicted) {
         if (isRuning) {
@@ -1299,6 +1356,7 @@ public class PatcherDialog extends DialogWrapper {
                     currentStep[0] = step;
                     indicator.setText(step);
                     log.stepRunning(step);
+                    log.append("步骤开始：" + step);
                 }
 
                 private void done(String step) {
@@ -1308,9 +1366,12 @@ public class PatcherDialog extends DialogWrapper {
                 @Override
                 public void run(@NotNull ProgressIndicator indicator) {
                     indicator.setText2("导出位置： " + contentVO.outPath);
+                    log.append("导出位置：" + contentVO.outPath);
                     indicator.setIndeterminate(true);
                     long s = System.currentTimeMillis();
-                    contentVO.indicator = indicator;
+                    contentVO.indicator = new LoggingProgressIndicator(indicator, log::append);
+                    // 导出过程中散落在各工具类里的 LogUtil 信息也同步到同一个步骤窗。
+                    LogUtil.setMirrorSink(log::append);
                     File opendir = null;
                     try {
                         begin("校验参数与输出目录", indicator);
@@ -1318,26 +1379,29 @@ public class PatcherDialog extends DialogWrapper {
                         done("校验参数与输出目录");
 
                         begin("保存导出配置", indicator);
-                        if (contentVO.saveConfig) ExportNCPatcherUtil.saveConfig(event.getProject(), contentVO);
-                        else log.stepDone("保存导出配置", "未勾选，已跳过");
+                        if (contentVO.saveConfig) {
+                            ExportNCPatcherUtil.saveConfig(event.getProject(), contentVO);
+                            done("保存导出配置");
+                        } else {
+                            log.stepDone("保存导出配置", "未勾选，已跳过");
+                        }
 
                         begin("构建前端资源", indicator);
                         boolean rebuildFrontend = contentVO.exportResources
                                 && (contentVO.reNpmBuild || !predicted.isEmpty())
                                 && (selection == null || frontendSelected)
                                 && !contentVO.indicator.isCanceled();
-                        if (rebuildFrontend) reBuildNpmPatcther(contentVO, indicator);
-                        else log.stepDone("构建前端资源", "未勾选或无需构建，已跳过");
+                        if (rebuildFrontend) {
+                            reBuildNpmPatcther(contentVO, indicator);
+                            done("构建前端资源");
+                        } else {
+                            log.stepDone("构建前端资源", "未勾选或无需构建，已跳过");
+                        }
 
                         begin("导出文件与 SQL", indicator);
                         if (!contentVO.indicator.isCanceled()) {
-                            if (contentVO.isSplitFrontBackend()) {
-                                log.stepDone("导出文件与 SQL", "拆分为前/后端两次导出");
-                            } else if (selection == null) {
-                                ExportNCPatcherUtil.export(contentVO);
-                            } else {
-                                ExportNCPatcherUtil.exportSelected(contentVO, selection, predicted);
-                            }
+                            if (selection == null) ExportNCPatcherUtil.export(contentVO);
+                            else ExportNCPatcherUtil.exportSelected(contentVO, selection, predicted);
                         }
                         done("导出文件与 SQL");
 
@@ -1352,25 +1416,36 @@ public class PatcherDialog extends DialogWrapper {
                         begin("压缩补丁包", indicator);
                         File dirToOpen = new File(contentVO.getOutPath());
                         log.append("导出补丁原始目录： " + dirToOpen.getPath());
-                        if (contentVO.isSplitManaged()) {
-                            log.stepDone("压缩补丁包", "前/后端补丁包已分别压缩");
-                            opendir = dirToOpen.getAbsoluteFile().getParentFile();
-                        } else if (contentVO.zip) {
+                        File fullPatchRoot = contentVO.isFormat4Ygj()
+                                ? dirToOpen.getAbsoluteFile()
+                                : dirToOpen.getAbsoluteFile().getParentFile();
+                        File pendingDeleteRoot = null;
+                        if (contentVO.zip) {
                             opendir = zipPathcers(contentVO, dirToOpen, log);
                             indicator.checkCanceled();
-                            if (contentVO.isDeleteDir()) {
-                                FileUtil.del(contentVO.isFormat4Ygj() ? dirToOpen : dirToOpen.getParentFile());
-                            }
+                            // 拆分尚未开始，先不要删除完整补丁目录。
+                            if (contentVO.isDeleteDir()) pendingDeleteRoot = fullPatchRoot;
                         } else {
                             log.stepDone("压缩补丁包", "未勾选，已跳过");
                             opendir = contentVO.isFormat4Ygj() ? dirToOpen : dirToOpen.getParentFile();
                         }
-                        if (!contentVO.isSplitManaged()) done("压缩补丁包");
+                        done("压缩补丁包");
 
                         if (contentVO.isSplitFrontBackend()) {
                             begin("生成前/后端独立补丁", indicator);
-                            log.stepDone("生成前/后端独立补丁", "前端仅 hotwebs/nccloud/resources，后端为其余内容");
+                            if (fullPatchRoot == null || !fullPatchRoot.isDirectory()) {
+                                throw new IOException("完整补丁目录不存在，无法拆分前后端补丁：" + fullPatchRoot);
+                            }
+                            java.util.List<File> splitZips =
+                                    ExportNCPatcherUtil.splitExportedPatch(contentVO, fullPatchRoot);
+                            if (splitZips.size() == 2) {
+                                opendir = splitZips.get(0).getAbsoluteFile().getParentFile();
+                                log.stepDone("生成前/后端独立补丁", "前端仅 hotwebs/nccloud/resources，后端为其余内容");
+                            } else {
+                                log.stepDone("生成前/后端独立补丁", "仅生成 " + splitZips.size() + " 个拆分包");
+                            }
                         }
+                        if (pendingDeleteRoot != null) FileUtil.del(pendingDeleteRoot);
 
                         begin("打开结果目录", indicator);
                         log.append("补丁导出完成，用时 " + ((System.currentTimeMillis() - s) / 1000.0d)
@@ -1420,7 +1495,9 @@ public class PatcherDialog extends DialogWrapper {
                 @Override
                 public void onFinished() {
                     isRuning = false;
+                    LogUtil.setMirrorSink(null);
                     contentVO.logSink = null;
+                    contentVO.indicator = null;
                     if (!finished[0]) {
                         log.finishFailure("补丁导出未正常完成", "导出未完成");
                         finished[0] = true;
