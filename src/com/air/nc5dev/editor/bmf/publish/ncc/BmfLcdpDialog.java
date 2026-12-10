@@ -92,7 +92,7 @@ public final class BmfLcdpDialog extends DialogWrapper {
     private final JBCheckBox mobileEmbed = new JBCheckBox("移动应用");
     private final JBCheckBox fiPlatform = new JBCheckBox("会计平台");
     private final JBTextField fetchSources = new JBTextField(22);
-    private final JBTextField controlMode = new JBTextField("333", 6);
+    private final JBTextField controlMode = new JBTextField("", 6);
     private final JBTextField mobileClass = new JBTextField(18);
     private final JBTextField mobileCode = new JBTextField(18);
     private final JBTextField mobileName = new JBTextField(18);
@@ -105,16 +105,18 @@ public final class BmfLcdpDialog extends DialogWrapper {
     private final ComboBox<String> refParent = new ComboBox<>();
     private final JBCheckBox front = new JBCheckBox("前端源码", true);
     private final JBCheckBox backend = new JBCheckBox("后端源码与 Action 配置", true);
-    private final JBCheckBox vo = new JBCheckBox("VO");
+    private final JBCheckBox vo = new JBCheckBox("VO", true);
     private final JBCheckBox metadata = new JBCheckBox("BMF");
-    private final JBCheckBox ddl = new JBCheckBox("建表 SQL");
+    private final JBCheckBox ddl = new JBCheckBox("建表 SQL", true);
     private final JBCheckBox execute = new JBCheckBox("直接执行 SQL", true);
-    private final JBCheckBox backup = new JBCheckBox("执行 SQL 前备份受影响表");
+    private final JBCheckBox backup = new JBCheckBox("执行 SQL 前备份受影响表", true);
     // 备份表名 = 原表名 + 本后缀 + _序号；默认显示本次时间戳后缀，可手工改。
     private final JBTextField backupSuffix = new JBTextField(DatabaseTableBackup.defaultSuffix(), 22);
     private final ComboBox<BmfDdlDialect> dialect = new ComboBox<>(BmfDdlDialect.values());
     private final DatabaseTargetPicker dataSource;
-    /** SQL、源码、元数据统一输出目录；默认模块根目录，可手工录入或用按钮选择。 */
+    /**
+     * SQL、源码、元数据统一输出目录；默认模块根目录，可手工录入或用按钮选择。
+     */
     private final JBTextField output = new JBTextField(24);
     private final DefaultListModel<BmfLcdpPublish.History> historyModel = new DefaultListModel<>();
     private final String label;
@@ -123,14 +125,18 @@ public final class BmfLcdpDialog extends DialogWrapper {
     private final String snapshot;
     private int orgTypeRequest;
     private BmfLcdpPlan plan;
-    /** 发布期间锁主表单，禁止关闭，报错后可原地修改重试。 */
+    /**
+     * 发布期间锁主表单，禁止关闭，报错后可原地修改重试。
+     */
     private volatile boolean publishing;
     private PublishLogDialog logDialog;
     private final VirtualFile file;
     private final Path root;
     private final Path frontend;
     private final Supplier<String> snapshotSupplier;
-    /** 参数录入项与特性的映射：字段常驻显示，只按勾选状态切换可编辑性。 */
+    /**
+     * 参数录入项与特性的映射：字段常驻显示，只按勾选状态切换可编辑性。
+     */
     private final List<FeatureControl> featureControls = new ArrayList<>();
 
     private BmfLcdpDialog(Project project, VirtualFile file, BmfLcdpPlan.Kind kind, String snapshot, Path root,
@@ -158,9 +164,21 @@ public final class BmfLcdpDialog extends DialogWrapper {
             backupSuffix.setEnabled(execute.isSelected() && backup.isSelected());
         });
         backupSuffix.getDocument().addDocumentListener(new javax.swing.event.DocumentListener() {
-            @Override public void insertUpdate(javax.swing.event.DocumentEvent event) { saveSuffix(); }
-            @Override public void removeUpdate(javax.swing.event.DocumentEvent event) { saveSuffix(); }
-            @Override public void changedUpdate(javax.swing.event.DocumentEvent event) { saveSuffix(); }
+            @Override
+            public void insertUpdate(javax.swing.event.DocumentEvent event) {
+                saveSuffix();
+            }
+
+            @Override
+            public void removeUpdate(javax.swing.event.DocumentEvent event) {
+                saveSuffix();
+            }
+
+            @Override
+            public void changedUpdate(javax.swing.event.DocumentEvent event) {
+                saveSuffix();
+            }
+
             private void saveSuffix() {
                 preferences.setValue(backupSuffixKey, backupSuffix.getText().trim());
             }
@@ -175,9 +193,21 @@ public final class BmfLcdpDialog extends DialogWrapper {
         String savedOutput = preferences.getValue(outputKey);
         output.setText(savedOutput == null || savedOutput.isBlank() ? root.toString() : savedOutput);
         output.getDocument().addDocumentListener(new javax.swing.event.DocumentListener() {
-            @Override public void insertUpdate(javax.swing.event.DocumentEvent event) { outputChanged(); }
-            @Override public void removeUpdate(javax.swing.event.DocumentEvent event) { outputChanged(); }
-            @Override public void changedUpdate(javax.swing.event.DocumentEvent event) { outputChanged(); }
+            @Override
+            public void insertUpdate(javax.swing.event.DocumentEvent event) {
+                outputChanged();
+            }
+
+            @Override
+            public void removeUpdate(javax.swing.event.DocumentEvent event) {
+                outputChanged();
+            }
+
+            @Override
+            public void changedUpdate(javax.swing.event.DocumentEvent event) {
+                outputChanged();
+            }
+
             private void outputChanged() {
                 preferences.setValue(outputKey, output.getText().trim());
                 reloadHistory();
@@ -475,7 +505,9 @@ public final class BmfLcdpDialog extends DialogWrapper {
         featureControls.forEach(FeatureControl::apply);
     }
 
-    /** 特性→录入项映射，行为对标官方 allBuilder.controls，但不隐藏字段，只切换可编辑状态。 */
+    /**
+     * 特性→录入项映射，行为对标官方 allBuilder.controls，但不隐藏字段，只切换可编辑状态。
+     */
     private static final class FeatureControl {
         private final JComponent field;
         private final JComponent hover;
@@ -1244,17 +1276,27 @@ public final class BmfLcdpDialog extends DialogWrapper {
         }
     }
 
-    /** 输出目录变化后重新载入该目录下的本地发布记录，历史与产物始终在同一目录。 */
+    /**
+     * 本地历史固定写在项目 base 路径的 .idea 下，与输出目录无关。
+     */
+    private Path projectBase() {
+        String base = project.getBasePath();
+        if (base == null || base.isBlank()) {
+            return root.toAbsolutePath().normalize();
+        }
+        return Path.of(base).toAbsolutePath().normalize();
+    }
+
+    /**
+     * 重新载入项目 .idea/ncc-publish-history.json 中属于当前 kind 与组件的本地发布记录。
+     */
     private void reloadHistory() {
         List<BmfLcdpPublish.History> loaded = List.of();
-        String path = output.getText().trim();
-        if (!path.isEmpty()) {
-            try {
-                loaded = BmfLcdpPublish.history(Path.of(path).toAbsolutePath().normalize(), kind, component);
-            } catch (Exception error) {
-                com.intellij.openapi.diagnostic.Logger.getInstance(BmfLcdpDialog.class)
-                        .warn("读取代码定制本地历史失败", error);
-            }
+        try {
+            loaded = BmfLcdpPublish.history(projectBase(), kind, component);
+        } catch (Exception error) {
+            com.intellij.openapi.diagnostic.Logger.getInstance(BmfLcdpDialog.class)
+                    .warn("读取代码定制本地历史失败", error);
         }
         history = loaded;
         historyModel.clear();
@@ -1391,7 +1433,9 @@ public final class BmfLcdpDialog extends DialogWrapper {
         }
     }
 
-    /** 从主表单当前配置启动发布：留快照、弹日志窗、确认预览并执行。 */
+    /**
+     * 从主表单当前配置启动发布：留快照、弹日志窗、确认预览并执行。
+     */
     private void startPublish() {
         try {
             BmfLcdpPlan plan = this.plan;
@@ -1456,9 +1500,17 @@ public final class BmfLcdpDialog extends DialogWrapper {
         }
     }
 
-    private boolean formExecuteSelected() { return execute.isSelected(); }
-    private boolean formBackupSelected() { return backup.isSelected(); }
-    private String backupSuffixText() { return backupSuffix.getText().trim(); }
+    private boolean formExecuteSelected() {
+        return execute.isSelected();
+    }
+
+    private boolean formBackupSelected() {
+        return backup.isSelected();
+    }
+
+    private String backupSuffixText() {
+        return backupSuffix.getText().trim();
+    }
 
     private void runPublish(BmfLcdpPlan plan, Path outputDir, NCDataSourceVO source, boolean execute,
                             boolean overwrite, boolean backup, boolean clear, String suffix) {
@@ -1470,8 +1522,8 @@ public final class BmfLcdpDialog extends DialogWrapper {
                 try {
                     logDialog.append(execute ? "开始执行发布 SQL" : "开始生成文件");
                     ProgressIndicator logged = new LoggingProgressIndicator(indicator, logDialog);
-                    result = BmfLcdpPublish.publishTo(outputDir, plan, source, overwrite, backup, clear,
-                            logged, suffix);
+                    result = BmfLcdpPublish.publishTo(outputDir, projectBase(), plan, source, overwrite, backup,
+                            clear, logged, suffix);
                 } catch (Exception error) {
                     throw new IllegalStateException(error.getMessage(), error);
                 }
@@ -1503,7 +1555,9 @@ public final class BmfLcdpDialog extends DialogWrapper {
         }.queue();
     }
 
-    /** 发布期间拦截 ESC / 取消按钮，发布结束后恢复。 */
+    /**
+     * 发布期间拦截 ESC / 取消按钮，发布结束后恢复。
+     */
     @Override
     public void doCancelAction() {
         if (publishing) return;
@@ -1592,7 +1646,8 @@ public final class BmfLcdpDialog extends DialogWrapper {
             this.stamp = BmfLcdpPublish.scriptStamp(plan.generatedAt);
             target = execute ? DatabaseTargetPicker.label(source)
                     + (backup ? " · 执行 SQL 前备份受影响表 · 表名后缀 "
-                    + (backupSuffix == null || backupSuffix.isEmpty() ? DatabaseTableBackup.defaultSuffix() : backupSuffix)
+                    + (backupSuffix == null || backupSuffix.isEmpty() ? DatabaseTableBackup.defaultSuffix() :
+                    backupSuffix)
                     : "") : "仅输出文件";
             files = new LinkedHashMap<>(plan.files);
             plan.extensions.forEach((path, content) -> {

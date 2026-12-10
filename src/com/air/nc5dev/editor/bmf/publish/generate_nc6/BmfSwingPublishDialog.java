@@ -98,7 +98,7 @@ public final class BmfSwingPublishDialog extends DialogWrapper {
     private final String component;
     private final String entity;
     /**
-     * 输出目录下读取到的本地发布历史，最新一条在最前。
+     * 项目 base 路径的 .idea 下读取到的本地发布历史，最新一条在最前。
      */
     private final List<BmfSwingPublishHistory.History> history;
 
@@ -397,15 +397,22 @@ public final class BmfSwingPublishDialog extends DialogWrapper {
     }
 
     /**
-     * 读取输出目录下全部本地发布历史。
+     * 历史文件所在的项目根目录；base path 为空时退化到 BMF 文件所在目录，保证单文件模块也能用。
+     */
+    private Path projectBase() {
+        String base = project.getBasePath();
+        if (base == null || base.isBlank()) {
+            return Path.of(file.getParent().getPath()).toAbsolutePath().normalize();
+        }
+        return Path.of(base).toAbsolutePath().normalize();
+    }
+
+    /**
+     * 读取项目 .idea 下固定 JSON 里的全部本地发布历史。
      */
     private List<BmfSwingPublishHistory.History> readHistory() {
-        String path = output.getText().trim();
-        if (path.isEmpty()) {
-            return List.of();
-        }
         try {
-            return BmfSwingPublishHistory.history(Path.of(path).toAbsolutePath().normalize());
+            return BmfSwingPublishHistory.history(projectBase());
         } catch (RuntimeException invalid) {
             return List.of();
         }
@@ -571,12 +578,8 @@ public final class BmfSwingPublishDialog extends DialogWrapper {
      * 把当前表单写入本地历史；失败只记录日志，不影响发布/重置。
      */
     private void saveHistory() {
-        String path = output.getText().trim();
-        if (path.isEmpty()) {
-            return;
-        }
         try {
-            BmfSwingPublishHistory.save(Path.of(path).toAbsolutePath().normalize(), snapshot());
+            BmfSwingPublishHistory.save(projectBase(), snapshot());
         } catch (Exception ignored) {
             // 历史写失败不应阻断发布；产物写入本身仍会报错。
         }

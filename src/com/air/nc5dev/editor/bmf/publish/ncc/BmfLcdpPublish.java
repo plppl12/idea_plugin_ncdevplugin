@@ -36,7 +36,6 @@ public final class BmfLcdpPublish {
      */
     private static final DateTimeFormatter STAMP = DateTimeFormatter.ofPattern("uuuu_MM_dd_HH_mm_ss");
     public static final DateTimeFormatter NC_TIMESTAMP = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss");
-    private static final String RECORD = "lcdp.properties";
 
     /* 界面查询 SQL：只用于插件读取目标库，不属于发布产物，因此内嵌在 Java 中而不是模板文件。
        只有发布最终生成的插入/更新数据库 SQL 与代码文件才走 templates。 */
@@ -132,20 +131,20 @@ public final class BmfLcdpPublish {
     }
 
     public static final class History {
-        private final Path directory;
+        private final String stamp;
         private final BmfLcdpPlan.Settings settings;
         private final BmfDdlDialect dialect;
         private final String state;
 
-        History(Path directory, BmfLcdpPlan.Settings settings, BmfDdlDialect dialect, String state) {
-            this.directory = directory;
+        History(String stamp, BmfLcdpPlan.Settings settings, BmfDdlDialect dialect, String state) {
+            this.stamp = stamp;
             this.settings = settings;
             this.dialect = dialect;
             this.state = state;
         }
 
-        Path directory() {
-            return directory;
+        String stamp() {
+            return stamp;
         }
 
         BmfLcdpPlan.Settings settings() {
@@ -162,69 +161,54 @@ public final class BmfLcdpPublish {
 
         @Override
         public String toString() {
-            return settings.code() + " · " + settings.name() + " · " + state + " · " + directory.getFileName();
+            return settings.code() + " · " + settings.name() + " · " + state + " · " + stamp;
         }
     }
 
-    public static List<History> history(Path module, BmfLcdpPlan.Kind kind, String component) throws IOException {
-        Path script = module.resolve("script");
-        if (!Files.isDirectory(script)) {
-            return List.of();
-        }
-        try (Stream<Path> directories = Files.list(script)) {
-            List<History> result = new ArrayList<>();
-            for (Path path : directories.sorted(Comparator.reverseOrder()).collect(Collectors.toList())) {
-                // 兼容新的 年_月_日_时_分_秒 目录名与旧版 14 位时间戳。
-                if (!path.getFileName().toString().matches("[0-9]{4}_[0-9]{2}_[0-9]{2}_[0-9]{2}_[0-9]{2}_[0-9]{2}|[0" +
-                        "-9]{14}")
-                        || !Files.isRegularFile(path.resolve(RECORD))) {
-                    continue;
-                }
-                Properties properties = new Properties();
-                try (var in = Files.newBufferedReader(path.resolve(RECORD), StandardCharsets.UTF_8)) {
-                    properties.load(in);
-                }
-                if (!kind.name().equals(properties.getProperty("kind"))
-                        || !BmfLcdpPlan.HISTORY_FORMAT.equals(properties.getProperty("historyFormat", "1"))
-                        || !component.equals(properties.getProperty("component"))) {
-                    continue;
-                }
-                var settings = new BmfLcdpPlan.Settings(kind,
-                        BmfLcdpPlan.Layout.valueOf(properties.getProperty("layout")),
-                        properties.getProperty("module"), properties.getProperty("code"), properties.getProperty(
-                        "name"),
-                        properties.getProperty("javaPackage"), properties.getProperty("codeField"),
-                        properties.getProperty("nameField"), properties.getProperty("parentField"),
-                        flag(properties, "front"), flag(properties, "java"), flag(properties, "vo"),
-                        flag(properties, "metadata"), flag(properties, "ddl"), properties.getProperty("moduleCode", ""),
-                        properties.getProperty("appCategory", ""), properties.getProperty("orgType", ""),
-                        properties.getProperty("menuParent", ""), properties.getProperty("billType", ""),
-                        new BmfLcdpPlan.PcOptions(BmfLcdpPlan.FunctionType.valueOf(properties.getProperty(
-                                "functionType",
-                                "BUSINESS")), properties.getProperty("menuCode", ""), properties.getProperty(
-                                "menuName", ""),
-                                flag(properties, "attachments"), flag(properties, "printing"), flag(properties,
-                                "listDetails"),
-                                flag(properties, "embeddedReports"), flag(properties, "approvalFlow"),
-                                properties.containsKey("archiveReference")
-                                        ? BmfLcdpPlan.Layout.valueOf(properties.getProperty("archiveReference")) : null,
-                                flag(properties, "archiveStatus"), flag(properties, "codeRule"),
-                                properties.getProperty("userDefCategory", ""), flag(properties, "openApi"),
-                                flag(properties, "spreadsheet"), flag(properties, "businessFlow")),
-                        new BmfLcdpPlan.Features(flag(properties, "fetchBill"), flag(properties, "outExchange"),
-                                flag(properties, "controlScope"), flag(properties, "sharedWorkflow"),
-                                flag(properties, "mobileEmbed"), flag(properties, "fiPlatform"),
-                                properties.getProperty("fetchSources", ""),
-                                properties.getProperty("controlMode", "333"),
-                                properties.getProperty("mobileClass", ""),
-                                properties.getProperty("mobileCode", ""),
-                                properties.getProperty("mobileName", "")));
-                result.add(new History(path, settings, BmfDdlDialect.valueOf(properties.getProperty("dialect",
-                        "ORACLE")),
-                        properties.getProperty("state")));
+    /** 从项目 base 路径下固定的 JSON 文件读取本地历史，按 kind 与 component 过滤。 */
+    public static List<History> history(Path projectBase, BmfLcdpPlan.Kind kind, String component) {
+        List<History> result = new ArrayList<>();
+        for (Properties properties : BmfLcdpPublishHistory.records(projectBase)) {
+            if (!kind.name().equals(properties.getProperty("kind"))
+                    || !BmfLcdpPlan.HISTORY_FORMAT.equals(properties.getProperty("historyFormat", "1"))
+                    || !component.equals(properties.getProperty("component"))) {
+                continue;
             }
-            return List.copyOf(result);
+            result.add(historyFrom(properties));
         }
+        return List.copyOf(result);
+    }
+
+    private static History historyFrom(Properties properties) {
+        var settings = new BmfLcdpPlan.Settings(properties.getProperty("kind") == null
+                        ? BmfLcdpPlan.Kind.DESKTOP : BmfLcdpPlan.Kind.valueOf(properties.getProperty("kind")),
+                BmfLcdpPlan.Layout.valueOf(properties.getProperty("layout")),
+                properties.getProperty("module"), properties.getProperty("code"), properties.getProperty("name"),
+                properties.getProperty("javaPackage"), properties.getProperty("codeField"),
+                properties.getProperty("nameField"), properties.getProperty("parentField"),
+                flag(properties, "front"), flag(properties, "java"), flag(properties, "vo"),
+                flag(properties, "metadata"), flag(properties, "ddl"), properties.getProperty("moduleCode", ""),
+                properties.getProperty("appCategory", ""), properties.getProperty("orgType", ""),
+                properties.getProperty("menuParent", ""), properties.getProperty("billType", ""),
+                new BmfLcdpPlan.PcOptions(BmfLcdpPlan.FunctionType.valueOf(properties.getProperty(
+                                "functionType", "BUSINESS")),
+                        properties.getProperty("menuCode", ""), properties.getProperty("menuName", ""),
+                        flag(properties, "attachments"), flag(properties, "printing"),
+                        flag(properties, "listDetails"), flag(properties, "embeddedReports"),
+                        flag(properties, "approvalFlow"), properties.containsKey("archiveReference")
+                                ? BmfLcdpPlan.Layout.valueOf(properties.getProperty("archiveReference")) : null,
+                        flag(properties, "archiveStatus"), flag(properties, "codeRule"),
+                        properties.getProperty("userDefCategory", ""), flag(properties, "openApi"),
+                        flag(properties, "spreadsheet"), flag(properties, "businessFlow")),
+                new BmfLcdpPlan.Features(flag(properties, "fetchBill"), flag(properties, "outExchange"),
+                        flag(properties, "controlScope"), flag(properties, "sharedWorkflow"),
+                        flag(properties, "mobileEmbed"), flag(properties, "fiPlatform"),
+                        properties.getProperty("fetchSources", ""), properties.getProperty("controlMode", "333"),
+                        properties.getProperty("mobileClass", ""), properties.getProperty("mobileCode", ""),
+                        properties.getProperty("mobileName", "")));
+        return new History(properties.getProperty("stamp", ""), settings,
+                BmfDdlDialect.valueOf(properties.getProperty("dialect", "ORACLE")),
+                properties.getProperty("state"));
     }
 
     private static boolean flag(Properties properties, String key) {
@@ -1141,19 +1125,29 @@ public final class BmfLcdpPublish {
     public static Path publishTo(Path output, BmfLcdpPlan plan, NCDataSourceVO source, boolean overwrite,
                           boolean backup, boolean clearRegistration, ProgressIndicator indicator, String backupSuffix)
             throws Exception {
-        return publish(output, output, output, plan, source, overwrite, backup, clearRegistration, indicator,
-                backupSuffix);
+        return publishTo(output, output, plan, source, overwrite, backup, clearRegistration, indicator, backupSuffix);
+    }
+
+    /**
+     * 同 {@link #publishTo(Path, BmfLcdpPlan, NCDataSourceVO, boolean, boolean, boolean, ProgressIndicator, String)}，
+     * 但本地发布历史写到 {@code projectBase/.idea/ncc-publish-history.json}。
+     */
+    public static Path publishTo(Path output, Path projectBase, BmfLcdpPlan plan, NCDataSourceVO source,
+                          boolean overwrite, boolean backup, boolean clearRegistration,
+                          ProgressIndicator indicator, String backupSuffix) throws Exception {
+        return publish(output, output, output, projectBase, plan, source, overwrite, backup, clearRegistration,
+                indicator, backupSuffix);
     }
 
     public static Path publish(Path module, Path frontend, BmfLcdpPlan plan, NCDataSourceVO source, boolean overwrite,
                         boolean backup, boolean clearRegistration, ProgressIndicator indicator, String backupSuffix)
             throws Exception {
-        return publish(module, frontend, null, plan, source, overwrite, backup, clearRegistration, indicator,
+        return publish(module, frontend, null, module, plan, source, overwrite, backup, clearRegistration, indicator,
                 backupSuffix);
     }
 
-    private static Path publish(Path module, Path frontend, Path output, BmfLcdpPlan plan, NCDataSourceVO source,
-                                boolean overwrite, boolean backup, boolean clearRegistration,
+    private static Path publish(Path module, Path frontend, Path output, Path projectBase, BmfLcdpPlan plan,
+                                NCDataSourceVO source, boolean overwrite, boolean backup, boolean clearRegistration,
                                 ProgressIndicator indicator, String backupSuffix) throws Exception {
         Path root = module.toRealPath();
         Path frontRoot = frontend.toRealPath();
@@ -1194,7 +1188,7 @@ public final class BmfLcdpPublish {
                             deleteSql, StandardCharsets.UTF_8);
                 }
             }
-            save(script, plan, "待执行");
+            save(projectBase, plan, "待执行");
             stage = "生成源码";
             indicator.setText(stage);
             indicator.checkCanceled();
@@ -1507,7 +1501,7 @@ public final class BmfLcdpPublish {
         throw conflict;
     }
 
-    private static void save(Path directory, BmfLcdpPlan plan, String state) throws IOException {
+    private static void save(Path projectBase, BmfLcdpPlan plan, String state) throws IOException {
         var settings = plan.settings;
         Properties properties = new Properties();
         properties.setProperty("historyFormat", BmfLcdpPlan.HISTORY_FORMAT);
@@ -1562,15 +1556,6 @@ public final class BmfLcdpPublish {
         properties.setProperty("mobileCode", features.mobileCode);
         properties.setProperty("mobileName", features.mobileName);
         properties.setProperty("state", state);
-        Path temporary = Files.createTempFile(directory, "lcdp-", ".tmp");
-        try {
-            try (var writer = Files.newBufferedWriter(temporary, StandardCharsets.UTF_8)) {
-                properties.store(writer, null);
-            }
-            Files.move(temporary, directory.resolve(RECORD), StandardCopyOption.ATOMIC_MOVE,
-                    StandardCopyOption.REPLACE_EXISTING);
-        } finally {
-            Files.deleteIfExists(temporary);
-        }
+        BmfLcdpPublishHistory.save(projectBase, properties);
     }
 }

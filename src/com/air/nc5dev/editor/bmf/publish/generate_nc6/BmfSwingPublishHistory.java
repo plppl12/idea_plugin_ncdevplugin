@@ -1,8 +1,9 @@
 package com.air.nc5dev.editor.bmf.publish.generate_nc6;
 
-import com.air.nc5dev.editor.bmf.publish.ncc.BmfLcdpPublish;
-
-import com.air.nc5dev.editor.bmf.publish.ncc.BmfLcdpPublish;
+import com.alibaba.fastjson.JSON;
+import com.alibaba.fastjson.JSONArray;
+import com.alibaba.fastjson.JSONObject;
+import com.alibaba.fastjson.serializer.SerializerFeature;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -13,34 +14,34 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Properties;
-import java.util.stream.Collectors;
-import java.util.stream.Stream;
+import java.util.Set;
 
 /**
  * NC6 重量端发布的本地历史（对应 NCC 的 BmfLcdpPublish 历史机制）。
  *
- * <p>每次点“执行发布”/“生成文件”时把整张表单的填写快照写到输出目录下的
- * {@code .nc-swing-publish-history/<时间戳>/swing.properties}；弹框打开时默认载入最新一条，
- * 也可在“本地发布记录”页里选中任意一条载入。只存界面填写，不碰发布产物。</p>
+ * <p>历史固定写到项目 base 路径下 {@code .idea/nc-swing-publish-history.json}，
+ * 不再按输出目录分散存储。文件里是一个 JSON 数组，每条记录保存整张表单的填写快照；
+ * 弹框打开时默认载入最新一条，也可在“本地发布记录”页里选中任意一条载入。
+ * 只存界面填写，不碰发布产物。</p>
  */
 public final class BmfSwingPublishHistory {
-    public static final String FORMAT = "1";
-    private static final String DIR = ".nc-swing-publish-history";
-    private static final String RECORD = "swing.properties";
+    public static final String FORMAT = "2";
+    private static final String IDEA_DIR = ".idea";
+    private static final String FILE = "nc-swing-publish-history.json";
     private static final DateTimeFormatter STAMP = DateTimeFormatter.ofPattern("uuuu_MM_dd_HH_mm_ss");
 
     private BmfSwingPublishHistory() {
     }
 
     public static final class History {
-        public final Path directory;
         public final String stamp;
         public final Properties properties;
 
-        History(Path directory, String stamp, Properties properties) {
-            this.directory = directory;
+        History(String stamp, Properties properties) {
             this.stamp = stamp;
             this.properties = properties;
         }
@@ -71,69 +72,112 @@ public final class BmfSwingPublishHistory {
         }
     }
 
-    /** 读取输出目录下全部历史，按时间戳倒序（最新在前）。目录不存在或读失败时返回空列表。 */
-    public static List<History> history(Path output) {
-        if (output == null) {
+    /** 项目 base 路径下固定的历史文件路径。 */
+    public static Path historyFile(Path projectBase) {
+        if (projectBase == null) {
+            return null;
+        }
+        return projectBase.resolve(IDEA_DIR).resolve(FILE);
+    }
+
+    /** 读取项目下全部历史，按时间戳倒序（最新在前）。文件不存在或读失败时返回空列表。 */
+    public static List<History> history(Path projectBase) {
+        Path file = historyFile(projectBase);
+        if (file == null || !Files.isRegularFile(file)) {
             return List.of();
         }
-        Path root = output.resolve(DIR);
-        if (!Files.isDirectory(root)) {
-            return List.of();
-        }
-        List<History> result = new ArrayList<>();
-        try (Stream<Path> directories = Files.list(root)) {
-            List<Path> sorted = directories.filter(Files::isDirectory)
-                    .sorted(Comparator.comparing(path -> path.getFileName().toString())).collect(Collectors.toList());
-            for (Path directory : sorted) {
-                String name = directory.getFileName().toString();
-                if (!name.matches("[0-9]{4}_[0-9]{2}_[0-9]{2}_[0-9]{2}_[0-9]{2}_[0-9]{2}")) {
+        return readRecords(file);
+    }
+
+    private static List<History> readRecords(Path file) {
+        try {
+            String text = Files.readString(file, StandardCharsets.UTF_8);
+            if (text.isBlank()) {
+                return List.of();
+            }
+            JSONObject root = JSON.parseObject(text);
+            if (root == null || !FORMAT.equals(root.getString("format"))) {
+                return List.of();
+            }
+            JSONArray array = root.getJSONArray("records");
+            if (array == null) {
+                return List.of();
+            }
+            List<History> result = new ArrayList<>();
+            for (int i = 0; i < array.size(); i++) {
+                JSONObject item = array.getJSONObject(i);
+                if (item == null) {
                     continue;
                 }
-                Path record = directory.resolve(RECORD);
-                if (!Files.isRegularFile(record)) {
+                String stamp = item.getString("stamp");
+                JSONObject values = item.getJSONObject("properties");
+                if (stamp == null || stamp.isBlank() || values == null) {
                     continue;
                 }
                 Properties properties = new Properties();
-                try (var reader = Files.newBufferedReader(record, StandardCharsets.UTF_8)) {
-                    properties.load(reader);
-                } catch (IOException unreadable) {
-                    continue;
+                for (Map.Entry<String, Object> entry : values.entrySet()) {
+                    if (entry.getValue() != null) {
+                        properties.setProperty(entry.getKey(), String.valueOf(entry.getValue()));
+                    }
                 }
-                if (!FORMAT.equals(properties.getProperty("format", FORMAT))
-                        || !output.toString().equals(properties.getProperty("output"))) {
-                    continue;
-                }
-                result.add(new History(directory, name, properties));
+                result.add(new History(stamp, properties));
             }
-        } catch (IOException unavailable) {
+            result.sort(Comparator.comparing((History history) -> history.stamp).reversed());
+            return List.copyOf(result);
+        } catch (Exception unreadable) {
             return List.of();
         }
-        result.sort(Comparator.comparing((History history) -> history.stamp).reversed());
-        return List.copyOf(result);
     }
 
-    /** 保存一份表单快照；同一秒重复发布时追加序号避免覆盖。 */
-    public static Path save(Path output, Properties properties) throws IOException {
-        Path root = output.resolve(DIR);
-        Files.createDirectories(root);
-        String stamp = LocalDateTime.now().format(STAMP);
-        Path directory = root.resolve(stamp);
-        for (int suffix = 2; Files.exists(directory); suffix++) {
-            directory = root.resolve(stamp + "_" + suffix);
+    /** 把当前表单快照追加到固定 JSON 文件；同一秒重复发布时追加序号避免覆盖。 */
+    public static Path save(Path projectBase, Properties properties) throws IOException {
+        Path file = historyFile(projectBase);
+        if (file == null) {
+            throw new IOException("项目 base 路径为空，无法保存 NC6 本地发布历史");
         }
-        Files.createDirectory(directory);
-        properties.setProperty("format", FORMAT);
-        properties.setProperty("output", output.toString());
-        Path temporary = Files.createTempFile(directory, "swing-", ".tmp");
-        try {
-            try (var writer = Files.newBufferedWriter(temporary, StandardCharsets.UTF_8)) {
-                properties.store(writer, null);
+        Path idea = file.getParent();
+        Files.createDirectories(idea);
+
+        List<History> records = Files.isRegularFile(file) ? new ArrayList<>(readRecords(file)) : new ArrayList<>();
+        String base = LocalDateTime.now().format(STAMP);
+        String stamp = base;
+        Set<String> used = new HashSet<>();
+        for (History record : records) {
+            used.add(record.stamp);
+        }
+        for (int suffix = 2; used.contains(stamp); suffix++) {
+            stamp = base + "_" + suffix;
+        }
+
+        Properties copy = new Properties();
+        for (String key : properties.stringPropertyNames()) {
+            copy.setProperty(key, properties.getProperty(key, ""));
+        }
+        records.add(0, new History(stamp, copy));
+
+        JSONArray array = new JSONArray();
+        for (History record : records) {
+            JSONObject item = new JSONObject(true);
+            item.put("stamp", record.stamp);
+            JSONObject values = new JSONObject(true);
+            for (String key : record.properties.stringPropertyNames()) {
+                values.put(key, record.properties.getProperty(key, ""));
             }
-            Files.move(temporary, directory.resolve(RECORD), StandardCopyOption.ATOMIC_MOVE,
-                    StandardCopyOption.REPLACE_EXISTING);
+            item.put("properties", values);
+            array.add(item);
+        }
+        JSONObject root = new JSONObject(true);
+        root.put("format", FORMAT);
+        root.put("records", array);
+        String json = JSON.toJSONString(root, SerializerFeature.PrettyFormat);
+
+        Path temporary = Files.createTempFile(idea, "nc-swing-publish-history-", ".tmp");
+        try {
+            Files.writeString(temporary, json, StandardCharsets.UTF_8);
+            Files.move(temporary, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
         } finally {
             Files.deleteIfExists(temporary);
         }
-        return directory;
+        return file;
     }
 }
