@@ -30,6 +30,8 @@ public final class PickerField extends JPanel {
      */
     private final boolean codeMode;
     private String key;
+    /** 录入格式提示；回填/选择参照时不能被当前值覆盖。 */
+    private String hint = "";
 
     /** Creates a single-selection field with no selection callback. */
     public PickerField(Project project, String title, List<PickerItem> items, Mode mode) {
@@ -146,8 +148,18 @@ public final class PickerField extends JPanel {
         this.key = value == null ? "" : value;
         String shown = codeMode || label == null || label.trim().isEmpty() ? this.key : label;
         input.setText(shown);
-        input.setToolTipText(shown);
+        input.setToolTipText(hint.isBlank() ? shown
+                : hint + (shown.isEmpty() ? "" : "（当前：" + shown + "）"));
         clear.setEnabled(!this.key.isEmpty());
+    }
+
+    /** 悬浮提示固定显示录入格式，选中/回填参照后仍保留。 */
+    public void setHint(String text) {
+        this.hint = text == null ? "" : text;
+        String shown = input.getText();
+        setToolTipText(this.hint);
+        input.setToolTipText(this.hint.isBlank() ? shown
+                : this.hint + (shown == null || shown.isEmpty() ? "" : "（当前：" + shown + "）"));
     }
 
     /** Clears both persisted key and displayed label. */

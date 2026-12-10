@@ -6,7 +6,7 @@ public class [(${implementationName})] implements [(${service})] {
     public [(${resultType})][] [(${queryMethod})]([(${scheme})] scheme) throws nc.vo.pub.BusinessException {
         if (scheme == null) throw new nc.vo.pub.BusinessException("请选择查询方案");
 [# th:if="${aggregate}"]        [(${vo})][] heads = new nc.impl.pubapp.pattern.data.vo.SchemeVOQuery<[(${vo})]>([(${vo})].class).query(scheme, null);
-        java.util.List<[(${resultType})]> bills = new java.util.ArrayList<>();
+        java.util.List<[(${resultType})]> bills = new java.util.ArrayList<[(${resultType})]>();
         for ([(${vo})] head : heads) {
             [(${resultType})] bill = nc.md.persist.framework.MDPersistenceService.lookupPersistenceQueryService()
                     .queryBillOfVOByPK([(${resultType})].class, head.getPrimaryKey(), false);
@@ -28,16 +28,20 @@ public class [(${implementationName})] implements [(${service})] {
                 [(${resultType})] current = read(pk);
                 requireFree([# th:if="${aggregate}"]current.getParentVO()[/][# th:unless="${aggregate}"]current[/]);
                 [(${vo})] persisted = [# th:if="${aggregate}"]current.getParentVO()[/][# th:unless="${aggregate}"]current[/];
-                if (!java.util.Objects.equals(head.getAttributeValue("ts"), persisted.getAttributeValue("ts"))) {
+                Object headTs = head.getAttributeValue("ts");
+                Object persistedTs = persisted.getAttributeValue("ts");
+                if (!(headTs == null ? persistedTs == null : headTs.equals(persistedTs))) {
                     throw new nc.vo.pub.BusinessException("数据已变更，请重新查询");
                 }
             }
             [# th:if="${hasNumberRule}"]nc.pub.billcode.itf.IBillcodeManage numbering = null;
             if (pk == null || pk.isEmpty()) {
                 numbering = nc.bs.framework.common.NCLocator.getInstance().lookup(nc.pub.billcode.itf.IBillcodeManage.class);
-                String code = numbering.getBillCode_RequiresNew([(${numberRule})],
-                        java.util.Objects.toString(head.getAttributeValue("pk_group"), "GLOBLE00000000000000"),
-                        java.util.Objects.toString(head.getAttributeValue("pk_org"), "~"), head);
+                Object groupValue = head.getAttributeValue("pk_group");
+                Object orgValue = head.getAttributeValue("pk_org");
+                String groupCode = groupValue == null ? "GLOBLE00000000000000" : groupValue.toString();
+                String orgCode = orgValue == null ? "~" : orgValue.toString();
+                String code = numbering.getBillCode_RequiresNew([(${numberRule})], groupCode, orgCode, head);
                 head.setAttributeValue([(${numberField})], code);
             }
             try {
@@ -52,7 +56,7 @@ public class [(${implementationName})] implements [(${service})] {
                     try {
                         numbering.commitWhileFailed();
                     } catch (Exception rollback) {
-                        failure.addSuppressed(rollback);
+                        // JDK6 无 Throwable.addSuppressed，回滚失败只记录不覆盖主异常。
                     }
                 }
                 throw failure;
@@ -125,7 +129,8 @@ public class [(${implementationName})] implements [(${service})] {
             value.setParentVO(head);
 [/]            nc.itf.uap.pf.IplatFormEntry entry = nc.bs.framework.common.NCLocator.getInstance()
                     .lookup(nc.itf.uap.pf.IplatFormEntry.class);
-            entry.processAction(action, [(${billType})], null, value, null, new java.util.HashMap<>());
+            entry.processAction(action, [(${billType})], null, value, null,
+                    new java.util.HashMap<String, Object>());
         } catch (nc.vo.pub.BusinessException error) {
             throw error;
         } catch (Exception error) {

@@ -16,9 +16,6 @@ import com.air.nc5dev.enums.NcVersionEnum;
 import com.air.nc5dev.util.ProjectNCConfigUtil;
 import com.air.nc5dev.util.idea.LogUtil;
 import com.air.nc5dev.vo.NCDataSourceVO;
-import com.intellij.diff.DiffContentFactory;
-import com.intellij.diff.DiffManager;
-import com.intellij.diff.requests.SimpleDiffRequest;
 import com.intellij.openapi.fileChooser.FileChooser;
 import com.intellij.openapi.fileChooser.FileChooserDescriptorFactory;
 import com.intellij.openapi.progress.ProgressIndicator;
@@ -110,6 +107,10 @@ public final class BmfLcdpDialog extends DialogWrapper {
     private final JBCheckBox ddl = new JBCheckBox("建表 SQL", true);
     private final JBCheckBox execute = new JBCheckBox("直接执行 SQL", true);
     private final JBCheckBox backup = new JBCheckBox("执行 SQL 前备份受影响表", true);
+    // 原发布预览窗里的两个选项，预览窗取消后移到主表单，保证只弹一个日志窗。
+    // 默认与原预览窗一致（不勾选），避免重发时误覆盖已有文件或误删注册记录。
+    private final JBCheckBox overwrite = new JBCheckBox("覆盖已有生成文件");
+    private final JBCheckBox clearRegistration = new JBCheckBox("先删除本次生成器管理的同主键注册记录");
     // 备份表名 = 原表名 + 本后缀 + _序号；默认显示本次时间戳后缀，可手工改。
     private final JBTextField backupSuffix = new JBTextField(DatabaseTableBackup.defaultSuffix(), 22);
     private final ComboBox<BmfDdlDialect> dialect = new ComboBox<>(BmfDdlDialect.values());
@@ -268,6 +269,7 @@ public final class BmfLcdpDialog extends DialogWrapper {
         }
         setTitle(kind.toString());
         setOKButtonText("执行发布");
+        installFieldHints();
         bindReferences();
         billFeature.addItemListener(event -> {
             if (!billFeature.isSelected()) {
@@ -318,6 +320,42 @@ public final class BmfLcdpDialog extends DialogWrapper {
         });
     }
 
+    /** 必填项直接在 label 文本体现；录入格式统一放到悬浮提示。 */
+    private static String required(String label) {
+        return label + "（必填）";
+    }
+
+    /**
+     * 官方控件 remarker / reg / maxLength 对应的界面提示。FeatureControl 会把这里的文案
+     * 当作 baseTip，未勾选特性时再追加“勾选后可编辑”，保证格式与必填说明始终可见。
+     */
+    private void installFieldHints() {
+        module.setToolTipText("模块名：" + BmfLcdpPlan.APP_CODE_RULE);
+        code.setToolTipText("应用编码 / 参照编码：" + BmfLcdpPlan.APP_CODE_RULE);
+        name.setToolTipText("应用名称 / 参照名称必填；参照名称官方最长 20 位");
+        javaPackage.setToolTipText("Java 包名：nccloud.web 开头的合法包名，例如 nccloud.web.demo");
+        moduleCode.setToolTipText("应用注册模块编码：字母数字或下划线，最长 20 位");
+        appCategory.setReferenceTooltip("应用分类（appclass）：从应用分类参照中选择");
+        orgType.setToolTipText("组织类型：从当前数据源读取的组织类型中选择");
+        functionType.setToolTipText("功能点类型：从官方功能点类型中选择");
+        menuParent.setReferenceTooltip("上级菜单项（pmenucode）：从菜单参照中选择");
+        menuCode.setToolTipText("菜单项编码：" + BmfLcdpPlan.MENU_CODE_RULE);
+        menuName.setToolTipText("菜单项名称：必填");
+        billType.setToolTipText("单据类型编码：" + BmfLcdpPlan.BILL_TYPE_RULE);
+        refCode.setToolTipText("编码属性：从主实体字段中选择");
+        refName.setToolTipText("名称属性：从主实体字段中选择");
+        refParent.setToolTipText("上级属性：树型参照时从主实体字段中选择");
+        archiveReference.setToolTipText("档案参照类型必选：表型 gridRef / 树型 treeRef / 树表型 gridTreeRef");
+        archiveStatus.setToolTipText("支持档案启用和停用（supDocEnable），不替代档案参照类型");
+        userDefCategory.setReferenceTooltip("用户定义属性组分类：" + BmfLcdpPlan.USER_DEF_RULE);
+        fetchSources.setToolTipText("拉单来源单据类型：" + BmfLcdpPlan.FETCH_SOURCES_RULE);
+        controlMode.setToolTipText("管控范围管理模式：" + BmfLcdpPlan.CONTROL_MODE_RULE);
+        mobileClass.setToolTipText("移动应用分类：" + BmfLcdpPlan.MOBILE_RULE);
+        mobileCode.setToolTipText("移动应用编码：" + BmfLcdpPlan.MOBILE_RULE);
+        mobileName.setToolTipText("移动应用名称：" + BmfLcdpPlan.MOBILE_RULE);
+        output.setToolTipText("SQL、源码与元数据统一输出目录");
+    }
+
     @Override
     protected JComponent createCenterPanel() {
         JTabbedPane tabs = new JTabbedPane();
@@ -332,29 +370,32 @@ public final class BmfLcdpDialog extends DialogWrapper {
         tabs.addTab("元数据配置", source.getPanel());
         FormBuilder base = FormBuilder.createFormBuilder();
         if (kind == BmfLcdpPlan.Kind.DESKTOP) {
-            base.addLabeledComponent("应用分类", appCategory)
-                    .addLabeledComponent("应用注册模块", moduleCode)
-                    .addLabeledComponent("应用编码", code)
-                    .addLabeledComponent("应用名称", name)
-                    .addLabeledComponent("组织类型", orgType)
-                    .addLabeledComponent("功能点类型", functionType)
-                    .addLabeledComponent("上级菜单项", menuParent)
-                    .addLabeledComponent("菜单项编码", menuCode)
-                    .addLabeledComponent("菜单项名称", menuName);
+            base.addLabeledComponent(required("应用分类"), appCategory)
+                    .addLabeledComponent(required("应用注册模块"), moduleCode)
+                    .addLabeledComponent(required("应用编码"), code)
+                    .addLabeledComponent(required("应用名称"), name)
+                    .addLabeledComponent(required("组织类型"), orgType)
+                    .addLabeledComponent(required("功能点类型"), functionType)
+                    .addLabeledComponent(required("上级菜单项"), menuParent)
+                    .addLabeledComponent(required("菜单项编码"), menuCode)
+                    .addLabeledComponent(required("菜单项名称"), menuName);
         } else if (kind == BmfLcdpPlan.Kind.MOBILE) {
             // 官方移动代码定制同样要求 appcode/appname/appclass/orgtypecode/funtype，无菜单字段。
-            base.addLabeledComponent("应用分类", appCategory)
-                    .addLabeledComponent("应用注册模块", moduleCode)
-                    .addLabeledComponent("模块名", module)
-                    .addLabeledComponent("应用编码", code)
-                    .addLabeledComponent("应用名称", name)
-                    .addLabeledComponent("Java 包名", javaPackage)
-                    .addLabeledComponent("组织类型", orgType)
-                    .addLabeledComponent("功能点类型", functionType)
-                    .addLabeledComponent("单据类型编码（选填）", billType);
+            // MobileCreatorQueryServiceImpl 还把 billtypecode 作为必填控件加入 BillFlowPluginBuilder。
+            base.addLabeledComponent(required("应用分类"), appCategory)
+                    .addLabeledComponent(required("应用注册模块"), moduleCode)
+                    .addLabeledComponent(required("模块名"), module)
+                    .addLabeledComponent(required("应用编码"), code)
+                    .addLabeledComponent(required("应用名称"), name)
+                    .addLabeledComponent(required("Java 包名"), javaPackage)
+                    .addLabeledComponent(required("组织类型"), orgType)
+                    .addLabeledComponent(required("功能点类型"), functionType)
+                    .addLabeledComponent("单据类型编码（必填）", billType);
         } else {
-            base.addLabeledComponent("模块名", module).addLabeledComponent("编码", code)
-                    .addLabeledComponent("名称", name).addLabeledComponent("Java 包名", javaPackage);
+            base.addLabeledComponent(required("模块名"), module)
+                    .addLabeledComponent(required("编码"), code)
+                    .addLabeledComponent(required("名称"), name)
+                    .addLabeledComponent(required("Java 包名"), javaPackage);
         }
         tabs.addTab("基础配置", base.getPanel());
         FormBuilder page = FormBuilder.createFormBuilder().addLabeledComponent("类型", layout);
@@ -369,16 +410,17 @@ public final class BmfLcdpDialog extends DialogWrapper {
         tabs.addTab("页面配置", page.getPanel());
         if (kind == BmfLcdpPlan.Kind.DESKTOP) {
             FormBuilder parameters = FormBuilder.createFormBuilder()
-                    .addLabeledComponent("单据类型编码", featureField(billType, billFeature))
+                    .addLabeledComponent("单据类型编码（勾选单据特性后必填）", featureField(billType, billFeature))
                     .addComponent(listDetails).addComponent(embeddedReports)
-                    .addLabeledComponent("档案参照", featureField(archiveReference, archiveFeature))
+                    .addLabeledComponent("档案参照（勾选档案特性后必选）", featureField(archiveReference, archiveFeature))
                     .addComponent(featureField(archiveStatus, archiveFeature))
-                    .addLabeledComponent("用户定义属性组分类", featureField(userDefCategory, userDefFeature))
-                    .addLabeledComponent("拉单来源单据类型（逗号分隔）", featureField(fetchSources, fetchBill))
-                    .addLabeledComponent("管控范围管理模式（如 333）", featureField(controlMode, controlScope))
-                    .addLabeledComponent("移动应用分类", featureField(mobileClass, mobileEmbed))
-                    .addLabeledComponent("移动应用编码", featureField(mobileCode, mobileEmbed))
-                    .addLabeledComponent("移动应用名称", featureField(mobileName, mobileEmbed));
+                    .addLabeledComponent("用户定义属性组分类（勾选自定义项后必填）",
+                            featureField(userDefCategory, userDefFeature))
+                    .addLabeledComponent("拉单来源单据类型（勾选拉单后必填）", featureField(fetchSources, fetchBill))
+                    .addLabeledComponent("管控范围管理模式（勾选管控范围后必选）", featureField(controlMode, controlScope))
+                    .addLabeledComponent("移动应用分类（勾选移动应用后必选）", featureField(mobileClass, mobileEmbed))
+                    .addLabeledComponent("移动应用编码（勾选移动应用后必填）", featureField(mobileCode, mobileEmbed))
+                    .addLabeledComponent("移动应用名称（勾选移动应用后必填）", featureField(mobileName, mobileEmbed));
             tabs.addTab("参数配置", parameters.getPanel());
         }
         JPanel backupRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 0));
@@ -401,10 +443,11 @@ public final class BmfLcdpDialog extends DialogWrapper {
         outputRow.add(output, BorderLayout.CENTER);
         outputRow.add(browse, BorderLayout.EAST);
         tabs.addTab("下载范围", FormBuilder.createFormBuilder()
-                .addLabeledComponent("输出目录（SQL / 代码 / 元数据）", outputRow)
+                .addLabeledComponent(required("输出目录（SQL / 代码 / 元数据）"), outputRow)
                 .addComponent(front).addComponent(backend).addComponent(vo).addComponent(metadata).addComponent(ddl)
                 .addLabeledComponent("数据库方言", dialect)
-                .addComponent(execute).addComponent(backupRow).getPanel());
+                .addComponent(execute).addComponent(backupRow)
+                .addComponent(overwrite).addComponent(clearRegistration).getPanel());
         if (kind == BmfLcdpPlan.Kind.DESKTOP) {
             tabs.addTab("其他配置项", FormBuilder.createFormBuilder()
                     .addLabeledComponent("模块目录", module)
@@ -525,7 +568,9 @@ public final class BmfLcdpDialog extends DialogWrapper {
 
         void apply() {
             boolean unlocked = gates.stream().allMatch(JBCheckBox::isSelected);
-            String tip = unlocked ? baseTip : "勾选「" + gateNames() + "」后才可编辑";
+            // 官方录入格式提示常驻；锁定态再追加解锁条件，不能只显示“勾选后才可编辑”。
+            String tip = unlocked ? baseTip
+                    : (baseTip == null || baseTip.isBlank() ? "" : baseTip + "；") + "勾选「" + gateNames() + "」后才可编辑";
             hover.setToolTipText(tip);
             if (field instanceof BmfLcdpReferencePicker.Field) {
                 BmfLcdpReferencePicker.Field reference = (BmfLcdpReferencePicker.Field) field;
@@ -1378,7 +1423,12 @@ public final class BmfLcdpDialog extends DialogWrapper {
             if (kind == BmfLcdpPlan.Kind.DESKTOP
                     && (menuParent.getText().isBlank() || menuCode.getText().isBlank()
                     || menuName.getText().isBlank())) {
-                parameterError("请填写上级菜单项、菜单项编码（8-50 位字母数字）和菜单项名称", menuCode);
+                parameterError("请填写上级菜单项、菜单项编码和菜单项名称", menuCode);
+                return;
+            }
+            if (kind == BmfLcdpPlan.Kind.DESKTOP
+                    && !BmfLcdpPlan.validMenuCode(menuCode.getText().trim())) {
+                parameterError("菜单项编码" + BmfLcdpPlan.MENU_CODE_RULE, menuCode);
                 return;
             }
             if (kind == BmfLcdpPlan.Kind.MOBILE
@@ -1389,16 +1439,43 @@ public final class BmfLcdpDialog extends DialogWrapper {
 
             String selectedBill = kind != BmfLcdpPlan.Kind.DESKTOP || billFeature.isSelected() ?
                     billType.getText().trim() : "";
-            if (kind == BmfLcdpPlan.Kind.DESKTOP && billFeature.isSelected() && selectedBill.isEmpty()) {
-                parameterError("请填写单据类型编码", billType);
+            if (kind == BmfLcdpPlan.Kind.DESKTOP && billFeature.isSelected()
+                    && !BmfLcdpPlan.validBillType(selectedBill)) {
+                parameterError("单据类型编码" + BmfLcdpPlan.BILL_TYPE_RULE, billType);
+                return;
+            }
+            if (kind == BmfLcdpPlan.Kind.MOBILE
+                    && !selectedBill.matches("[A-Za-z0-9]+")) {
+                parameterError("移动代码定制的单据类型编码必填，且只能包含字母或数字", billType);
                 return;
             }
             if (userDefFeature.isSelected() && userDefCategory.getText().isBlank()) {
-                parameterError("请选择用户定义属性组分类", userDefCategory);
+                parameterError("请选择用户定义属性组分类（" + BmfLcdpPlan.USER_DEF_RULE + "）", userDefCategory);
                 return;
             }
-            if (archiveFeature.isSelected() && archiveReference.getSelectedIndex() == 0 && !archiveStatus.isSelected()) {
-                parameterError("请选择档案参照类型或启用档案停启用", archiveReference);
+            // 官方 pluDoc.createRefType 必填，supDocEnable 只是独立开关，不能替代参照类型。
+            if (archiveFeature.isSelected() && archiveReference.getSelectedIndex() == 0) {
+                parameterError("勾选档案特性后必须选择档案参照类型（表型 / 树型 / 树表型）", archiveReference);
+                return;
+            }
+            // 官方 gridTreeRef 只能用于树表页面类型。
+            if (archiveFeature.isSelected() && archiveReference.getSelectedIndex() == 3
+                    && layout.getSelectedItem() != BmfLcdpPlan.Layout.TREE_GRID) {
+                parameterError("树表型档案参照（gridTreeRef）需要选择树表页面类型", archiveReference);
+                return;
+            }
+            if (fetchBill.isSelected() && !BmfLcdpPlan.validFetchSources(fetchSources.getText().trim())) {
+                parameterError("拉单来源" + BmfLcdpPlan.FETCH_SOURCES_RULE, fetchSources);
+                return;
+            }
+            if (controlScope.isSelected() && !BmfLcdpPlan.validControlMode(controlMode.getText().trim())) {
+                parameterError("管控范围" + BmfLcdpPlan.CONTROL_MODE_RULE, controlMode);
+                return;
+            }
+            if (mobileEmbed.isSelected() && (mobileClass.getText().isBlank()
+                    || !BmfLcdpPlan.validMobileCode(mobileCode.getText().trim())
+                    || !BmfLcdpPlan.validMobileCode(mobileName.getText().trim()))) {
+                parameterError("内嵌移动应用" + BmfLcdpPlan.MOBILE_RULE, mobileCode);
                 return;
             }
             var settings = new BmfLcdpPlan.Settings(kind, (BmfLcdpPlan.Layout) layout.getSelectedItem(),
@@ -1473,31 +1550,42 @@ public final class BmfLcdpDialog extends DialogWrapper {
             publishing = true;
             logDialog = new PublishLogDialog(project, label + " · 发布日志");
             logDialog.start(kind + " · " + (execute ? "发布并执行 SQL" : "生成文件"));
+            logDialog.initSteps(lcdpSteps(execute, backup));
             logDialog.showLog();
-            Preview preview = new Preview(project, outputDir, plan, execute, source, backup, backupSuffix);
-            logDialog.append("预览已生成，等待确认");
-            if (!preview.showAndGet()) {
-                publishing = false;
-                logDialog.finish("已取消预览");
-                return;
-            }
+            // 预览内容直接写进日志窗口的「文件 / 脚本」页签，不再弹第二个预览确认框。
+            logDialog.addFileBrowserTab("文件 / 脚本", previewFiles(plan, outputDir), outputDir);
+            logDialog.stepDone("生成文件与脚本预览");
+            logDialog.append("预览已生成 · 文件与脚本见本窗口「文件 / 脚本」页签");
             if (!file.isValid() || !snapshot.equals(snapshotSupplier.get())) {
                 publishing = false;
-                logDialog.finish("预览失败 · BMF 已修改，主表单已解锁，可修改后重试");
-                logDialog.append("预览失败 · BMF 已修改，请重新生成预览");
+                logDialog.stepFailed("校验 BMF 快照", "BMF 已修改");
+                logDialog.finishFailure("预览已过期 · BMF 已修改，主表单已解锁，可修改后重试");
                 return;
             }
-            boolean overwrite = preview.overwrite.isSelected();
-            boolean clear = execute && preview.clearRegistration.isSelected();
-            runPublish(plan, outputDir, source, execute, overwrite, backup, clear, backupSuffix);
+            logDialog.stepDone("校验 BMF 快照");
+            boolean clear = execute && clearRegistration.isSelected();
+            runPublish(plan, outputDir, source, execute, overwrite.isSelected(), backup, clear, backupSuffix);
         } catch (Throwable error) {
             publishing = false;
             if (logDialog != null) {
                 logDialog.appendFailure(kind + " · 发布启动失败", error);
-                logDialog.finish("发布启动失败 · 主表单已解锁，可修改后重试");
+                logDialog.finishFailure("发布启动失败 · 主表单已解锁，可修改后重试");
             }
             com.intellij.openapi.diagnostic.Logger.getInstance(BmfLcdpDialog.class).warn(kind + " · 发布启动失败", error);
         }
+    }
+
+    /** NCC 发布的完整子步骤。 */
+    private static List<String> lcdpSteps(boolean execute, boolean backup) {
+        List<String> steps = new ArrayList<>();
+        steps.add("生成文件与脚本预览");
+        steps.add("校验 BMF 快照");
+        steps.add(execute ? "执行注册 SQL 并写入文件" : "写入文件");
+        if (backup) {
+            steps.add("备份受影响表");
+        }
+        steps.add("回写发布历史");
+        return steps;
     }
 
     private boolean formExecuteSelected() {
@@ -1521,9 +1609,15 @@ public final class BmfLcdpDialog extends DialogWrapper {
             public void run(@NotNull ProgressIndicator indicator) {
                 try {
                     logDialog.append(execute ? "开始执行发布 SQL" : "开始生成文件");
+                    logDialog.stepRunning(execute ? "执行注册 SQL 并写入文件" : "写入文件");
                     ProgressIndicator logged = new LoggingProgressIndicator(indicator, logDialog);
                     result = BmfLcdpPublish.publishTo(outputDir, projectBase(), plan, source, overwrite, backup,
                             clear, logged, suffix);
+                    logDialog.stepDone(execute ? "执行注册 SQL 并写入文件" : "写入文件");
+                    if (backup) {
+                        logDialog.stepDone("备份受影响表");
+                    }
+                    logDialog.stepDone("回写发布历史");
                 } catch (Exception error) {
                     throw new IllegalStateException(error.getMessage(), error);
                 }
@@ -1535,8 +1629,7 @@ public final class BmfLcdpDialog extends DialogWrapper {
                 publishing = false;
                 String done = result + (backup ? " · 已备份受影响表（后缀 " + suffix + "）" : "");
                 logDialog.append("生成完成 · " + done);
-                logDialog.finish("发布完成 · 主表单已解锁，可关闭或再次发布");
-                Messages.showInfoMessage(project, result.toString(), kind + " · 生成完成");
+                logDialog.finishSuccess("发布完成 · 主表单已解锁，可关闭或再次发布");
             }
 
             @Override
@@ -1549,7 +1642,8 @@ public final class BmfLcdpDialog extends DialogWrapper {
             public void onThrowable(@NotNull Throwable error) {
                 publishing = false;
                 logDialog.appendFailure(kind + " · 发布失败", error);
-                logDialog.finish("发布失败 · 主表单已解锁，可修改后重试");
+                logDialog.stepFailed(execute ? "执行注册 SQL 并写入文件" : "写入文件", error.getMessage());
+                logDialog.finishFailure("发布失败 · 主表单已解锁，可修改后重试");
                 com.intellij.openapi.diagnostic.Logger.getInstance(BmfLcdpDialog.class).warn(kind + " · 发布失败", error);
             }
         }.queue();
@@ -1626,109 +1720,37 @@ public final class BmfLcdpDialog extends DialogWrapper {
         }
     }
 
-    private static final class Preview extends DialogWrapper {
-        private final JBCheckBox clearRegistration = new JBCheckBox("先删除本次生成器管理的同主键注册记录");
-        private final JBCheckBox overwrite = new JBCheckBox("覆盖已有生成文件");
-        private final Project project;
-        private final Path root;
-        private final Map<String, String> files;
-        private final String target;
-        /**
-         * 本次发布脚本目录名（年_月_日_时_分_秒），与落盘目录一致。
-         */
-        private final String stamp;
-
-        Preview(Project project, Path output, BmfLcdpPlan plan, boolean execute, NCDataSourceVO source,
-                boolean backup, String backupSuffix) {
-            super(project);
-            this.project = project;
-            this.root = output;
-            this.stamp = BmfLcdpPublish.scriptStamp(plan.generatedAt);
-            target = execute ? DatabaseTargetPicker.label(source)
-                    + (backup ? " · 执行 SQL 前备份受影响表 · 表名后缀 "
-                    + (backupSuffix == null || backupSuffix.isEmpty() ? DatabaseTableBackup.defaultSuffix() :
-                    backupSuffix)
-                    : "") : "仅输出文件";
-            files = new LinkedHashMap<>(plan.files);
-            plan.extensions.forEach((path, content) -> {
-                if (Files.isRegularFile(resolve(path))) {
-                    try {
-                        files.put(path + "（保留已有扩展）",
-                                Files.readString(resolve(path), StandardCharsets.UTF_8));
-                    } catch (java.io.IOException error) {
-                        files.put(path + "（保留已有扩展）", error.getMessage());
-                    }
-                } else {
-                    files.put(path, content);
-                }
-            });
-            if (plan.ddl != null) {
-                files.put("script/" + stamp + "/01-schema.sql", plan.ddl.script());
-            }
-            String register = BmfLcdpPublish.registrationSql(plan);
-            if (!register.isBlank()) {
-                files.put("script/" + stamp + "/02-register.sql", register);
-                String delete = BmfLcdpPublish.deletionSql(plan);
-                if (!delete.isBlank()) {
-                    files.put("script/" + stamp + "/03-delete.sql", delete);
-                }
-            }
-            setTitle(plan.settings.kind() + " · 发布预览");
-            setOKButtonText(execute ? "发布并执行 SQL" : "生成文件");
-            clearRegistration.setEnabled(execute && !register.isBlank());
-            init();
-        }
-
-        @Override
-        protected JComponent createCenterPanel() {
-            JBList<String> paths = new JBList<>(List.copyOf(files.keySet()));
-            paths.setSelectionMode(javax.swing.ListSelectionModel.SINGLE_SELECTION);
-            JBTextArea content = new JBTextArea();
-            content.setEditable(false);
-            JButton diff = new JButton("比较已有文件");
-            diff.setEnabled(false);
-            paths.addListSelectionListener(event -> {
-                String selected = paths.getSelectedValue();
-                content.setText(files.getOrDefault(selected, ""));
-                content.setCaretPosition(0);
-                // 脚本文件是本次才生成的（目录名为真实时间戳），没有磁盘旧文件可比。
-                diff.setEnabled(selected != null && !selected.startsWith("script/")
-                        && Files.isRegularFile(resolve(selected)));
-            });
-            diff.addActionListener(event -> {
-                String selected = paths.getSelectedValue();
+    /**
+     * 汇总原预览窗要展示的文件/脚本内容：磁盘已有扩展文件优先保留，再叠加建表/注册/删除 SQL。
+     * 供日志窗口的「文件 / 脚本」页签使用。
+     */
+    private static Map<String, String> previewFiles(BmfLcdpPlan plan, Path output) {
+        Map<String, String> files = new LinkedHashMap<>(plan.files);
+        String stamp = BmfLcdpPublish.scriptStamp(plan.generatedAt);
+        plan.extensions.forEach((path, content) -> {
+            Path resolved = output.resolve(path);
+            if (Files.isRegularFile(resolved)) {
                 try {
-                    DiffContentFactory factory = DiffContentFactory.getInstance();
-                    DiffManager.getInstance().showDiff(project, new SimpleDiffRequest(selected,
-                            factory.create(Files.readString(resolve(selected), StandardCharsets.UTF_8)),
-                            factory.create(files.get(selected)), "现有文件", "生成预览"));
-                } catch (Exception error) {
-                    Messages.showErrorDialog(project, error.getMessage(), "读取现有文件失败");
+                    files.put(path + "（保留已有扩展）",
+                            Files.readString(resolved, StandardCharsets.UTF_8));
+                } catch (java.io.IOException error) {
+                    files.put(path + "（保留已有扩展）", error.getMessage());
                 }
-            });
-            if (!files.isEmpty()) {
-                paths.setSelectedIndex(0);
+            } else {
+                files.put(path, content);
             }
-            JSplitPane split = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, new JBScrollPane(paths),
-                    new JBScrollPane(content));
-            split.setResizeWeight(0.35);
-            JPanel panel = new JPanel(new BorderLayout(6, 6));
-            panel.add(FormBuilder.createFormBuilder().addComponent(new JBLabel("目标 · " + target))
-                    .addComponent(new JBLabel("输出目录 · " + root)).getPanel(), BorderLayout.NORTH);
-            panel.add(split, BorderLayout.CENTER);
-            JPanel controls = new JPanel(new BorderLayout());
-            JPanel options = new JPanel(new java.awt.FlowLayout(java.awt.FlowLayout.LEADING));
-            options.add(overwrite);
-            options.add(clearRegistration);
-            controls.add(options, BorderLayout.WEST);
-            controls.add(diff, BorderLayout.EAST);
-            panel.add(controls, BorderLayout.SOUTH);
-            panel.setPreferredSize(new Dimension(850, 480));
-            return panel;
+        });
+        if (plan.ddl != null) {
+            files.put("script/" + stamp + "/01-schema.sql", plan.ddl.script());
         }
-
-        private Path resolve(String name) {
-            return root.resolve(name);
+        String register = BmfLcdpPublish.registrationSql(plan);
+        if (!register.isBlank()) {
+            files.put("script/" + stamp + "/02-register.sql", register);
+            String delete = BmfLcdpPublish.deletionSql(plan);
+            if (!delete.isBlank()) {
+                files.put("script/" + stamp + "/03-delete.sql", delete);
+            }
         }
+        return files;
     }
 }

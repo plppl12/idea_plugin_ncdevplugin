@@ -1,0 +1,28 @@
+package [(${servBsPackName})].ace.bp;
+
+import nc.impl.pubapp.pattern.data.bill.BillUpdate;
+import [(${aggVoClassFullName})];
+import nc.vo.pub.VOStatus;
+
+/**
+ * 标准单据审核的BP
+ */
+public class Ace[(${entityName})]ApproveBP {
+
+  /**
+   * 审核动作
+   *
+   * @param vos
+   * @param script
+   * @return
+   */
+  
+
+  public [(${aggVoClassName})][] approve([(${aggVoClassName})][] clientBills,
+      [(${aggVoClassName})][] originBills) {
+    BillUpdate<[(${aggVoClassName})]> update = new BillUpdate<[(${aggVoClassName})]>();
+    [(${aggVoClassName})][] returnVos = update.update(clientBills, originBills);
+    return returnVos;
+  }
+  
+}

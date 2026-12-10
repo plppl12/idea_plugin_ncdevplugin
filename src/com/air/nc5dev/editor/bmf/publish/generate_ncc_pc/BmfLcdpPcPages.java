@@ -186,17 +186,19 @@ public final class BmfLcdpPcPages {
             modules.add("uap/common/components/approvalTrans");
             modules.add("uap/common/components/ApproveDetail");
         }
-        if (modules.isEmpty() && !options.embeddedReports) {
-            return;
-        }
         List<String> scripts = modules.stream().map(name -> "../../../../" + name + "/index.js")
                 .collect(Collectors.toList());
         if (options.embeddedReports) {
             scripts.add("../../../../lappreportrt/embedGraphic/embedGraphic.js");
         }
+        // 官方 codefactory/{singlegrid,treecard,treegrid,masterslave}/ui/main/path.catalog
+        // 固定产出 config.json 与 Utils.js，与是否勾选附件/审批/报表无关；缺文件会导致
+        // 官方前端框架按约定加载资源时 404。这里无条件生成，dependencies 按实际勾选填充。
         plan.files.put(BmfLcdpSources.frontRoot(plan) + "config.json", BmfLcdpTemplates.render("generate_ncc_pc", "pc-config.json", Map.of(
                 "embeddedReports", options.embeddedReports, "dependencies", JSON.toJSONString(scripts),
                 "modules", JSON.toJSONString(modules))));
+        plan.files.put(BmfLcdpSources.frontRoot(plan) + "Utils.js",
+                BmfLcdpTemplates.render("generate_ncc_pc", "pc-Utils.js"));
     }
 
     private static void generatePrinting(BmfLcdpPlan plan, String headClass) {

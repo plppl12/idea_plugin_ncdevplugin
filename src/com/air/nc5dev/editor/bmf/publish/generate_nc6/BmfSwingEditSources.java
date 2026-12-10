@@ -84,7 +84,8 @@ public final class BmfSwingEditSources {
 
     private static String set(Set<String> values) {
         if (values.isEmpty()) return "java.util.Collections.emptySet()";
+        // NC6 运行在 JDK6，禁止 diamond 语法，必须显式写泛型参数。
         return values.stream().map(BmfSwingNodeSources::quote)
-                .collect(Collectors.joining(", ", "new HashSet<>(Arrays.asList(", "))"));
+                .collect(Collectors.joining(", ", "new HashSet<String>(Arrays.asList(", "))"));
     }
 }

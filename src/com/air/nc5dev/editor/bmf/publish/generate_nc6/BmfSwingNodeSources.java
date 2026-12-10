@@ -69,9 +69,9 @@ public final class BmfSwingNodeSources {
         if (!numberRule.isEmpty() && (numberField.isEmpty() || !options.has("maintain"))) {
             throw new IllegalArgumentException("单据号规则需要启用维护，并在主实体配置 vbillcode、billno 或 billcode");
         }
-        addJava(files, "public", servicePackage, interfaceName, "INodeQuery", query);
+        // 官方 1:1 模板已生成 Ace${entityName}PubServiceImpl / ${itfFullClassName} 等服务端类，
+        // 旧的 INodeQuery/NodeQueryImpl 单体实现不再生成，避免文件数量超出官方清单。
         query.put("packageName", implementationPackage);
-        addJava(files, "private", implementationPackage, implementationName, "NodeQueryImpl", query);
 
         String keyName = model.items(main).stream().filter(item -> attr(item, "id").equals(attr(main, "keyAttributeId")))
                 .map(item -> attr(item, "name")).findFirst().orElseThrow();
@@ -87,7 +87,8 @@ public final class BmfSwingNodeSources {
                     "quotedType", quote(type), "index", index, "containsHeadKey", containsHeadKey,
                     "accessor", "get" + type.substring(type.lastIndexOf('.') + 1) + "List"));
         }
-        addJava(files, "client", clientPackage, "NodeEditHandlers", editSources.templateModel(clientPackage));
+        // 官方模板生成 AceBodyAfterEditHandler / AceHeadTailAfterEditHandler 等独立 handler；
+        // 插件优化的 afterEdit 映射已通过 BmfSwingOfficialContext.BAEHpara 注入官方模板。
         Map<String, Object> client = options.sourceFlags();
         client.putAll(Map.of("packageName", clientPackage, "resultType", resultType, "scheme", scheme, "service", service,
                 "aggregate", aggregate, "head", vo, "keyName", quote(keyName), "children", children, "queryMethod", queryMethod));
@@ -103,12 +104,7 @@ public final class BmfSwingNodeSources {
         client.put("editableHead", model.items(main).stream().filter(field -> !attr(field, "fieldName").isBlank())
                 .map(field -> attr(field, "name")).filter(field -> editSources.editable(attr(main, "name"), field))
                 .map(BmfSwingNodeSources::quote).collect(Collectors.toList()));
-        addJava(files, "client", clientPackage, "NodePanel", client);
-
-        files.put("src/client/" + BmfSwingNodePlan.configPath(request), CodeTemplates.render("bmf/generate_nc6/node-config.xml",
-                Map.of("billId", xml(billId), "queryId", xml(queryId), "handlers", xml(clientPackage + ".NodeEditHandlers"))));
-        files.put("META-INF/" + request.code + ".upm", CodeTemplates.render("bmf/generate_nc6/component.upm",
-                Map.of("module", xml(request.module), "service", xml(service), "implementation", xml(implementation))));
+        // NodePanel / node-config.xml / component.upm 均由官方 1:1 模板生成，跳过旧的简化版本。
 
         String bpfId = id(attr(model.root(), "id") + "/" + request.code + "/bpf");
         String interfaceId = id(service);
@@ -125,7 +121,11 @@ public final class BmfSwingNodeSources {
                 Map.entry("queryMethod", xml(queryMethod)),
                 Map.entry("operations", maintenanceOperations(options, service, main, resultType, aggregate)))));
         }
-        BmfSwingDesignSources.generate(files, request, model, main, billId, queryId, service, implementation, clientPackage);
+        // 官方 UAP-STUDIO 1:1 模板先铺全量文件（每种单据类型 15-43 个），保证文件数量/文件名
+        // 与官方工具一致；随后用插件优化过的实现覆盖同名文件（编辑后事件、流程状态字段映射等）。
+        BmfSwingOfficialSources.generate(files, model, entities, request, billId, queryId, editSources);
+        // 设计资源(funnode/service/uif2model/upm/bpf)已由官方模板生成，旧的简化 DesignSources 不再生成。
+        // BmfSwingWorkflow 保留：插件优化的 processAction 脚本 + BMF 业务接口属性映射的状态字段。
         BmfSwingWorkflow.generate(files, request, model, main, service, resultType, aggregate);
         return files;
     }

@@ -1,10 +1,10 @@
 /*[- NC65 卡片编辑事件。只读字段来自元数据，金额联动只对满足预置条件的子表生效。
+    注意：NC6 运行在 JDK6，本类不得使用 lambda / java.util.function / 集合 diamond 等 JDK7+ 语法。
 -]*/package [(${packageName})];
 
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Set;
-import java.util.function.Consumer;
 import nc.ui.pub.beans.UIRefPane;
 import nc.ui.pub.beans.constenum.IConstEnum;
 import nc.ui.pub.bill.BillCardPanel;
@@ -14,19 +14,42 @@ import nc.ui.pub.bill.BillItem;
 import nc.vo.pub.lang.UFDouble;
 
 public class NodeEditHandlers {
+    /** JDK6 兼容的回调接口，替代 java.util.function.Consumer。 */
+    private interface EditCallback {
+        void call(BillEditEvent event);
+    }
+
     private static final Set<String> HEAD_READ_ONLY = [(${headReadOnly})];
     private static final Set<String> AMOUNT_TABLES = [(${amountTables})];
 
     /** 在装载单据模板和数据后，为当前卡片绑定一次事件。 */
-    public void bind(BillCardPanel card) {
-        card.setBillBeforeEditListenerHeadTail(event -> beforeHeadTailEdit(card, event.getItem()));
-        card.addBillEditListenerHeadTail(listener(event -> afterHeadTailEdit(card, event), event -> { }));
+    public void bind(final BillCardPanel card) {
+        // JDK6：匿名内部类，禁止 lambda。
+        card.setBillBeforeEditListenerHeadTail(new BillEditListener() {
+            @Override public void afterEdit(BillEditEvent event) {
+                beforeHeadTailEdit(card, event == null ? null : event.getItem());
+            }
+            @Override public void bodyRowChange(BillEditEvent event) { }
+        });
+        card.addBillEditListenerHeadTail(listener(new EditCallback() {
+            @Override public void call(BillEditEvent event) { afterHeadTailEdit(card, event); }
+        }, new EditCallback() {
+            @Override public void call(BillEditEvent event) { }
+        }));
         String[] tableCodes = card.getBillData().getBodyTableCodes();
         if (tableCodes == null) return;
-        for (String tableCode : tableCodes) {
-            card.addBodyEditListener2(tableCode, event -> beforeBodyEdit(card, tableCode, event));
-            card.addEditListener(tableCode, listener(event -> afterBodyEdit(card, tableCode, event),
-                    event -> afterBodyRowChange(card, tableCode, event)));
+        for (final String tableCode : tableCodes) {
+            card.addBodyEditListener2(tableCode, new BillEditListener() {
+                @Override public void afterEdit(BillEditEvent event) {
+                    beforeBodyEdit(card, tableCode, event);
+                }
+                @Override public void bodyRowChange(BillEditEvent event) { }
+            });
+            card.addEditListener(tableCode, listener(new EditCallback() {
+                @Override public void call(BillEditEvent event) { afterBodyEdit(card, tableCode, event); }
+            }, new EditCallback() {
+                @Override public void call(BillEditEvent event) { afterBodyRowChange(card, tableCode, event); }
+            }));
         }
     }
 
@@ -101,14 +124,13 @@ public class NodeEditHandlers {
     }
 
     private static boolean blank(Object value) {
-        return value == null || value.toString().trim().isEmpty();
+        return value == null || value.toString().trim().length() == 0;
     }
 
-    private static BillEditListener listener(Consumer<BillEditEvent> afterEdit,
-                                             Consumer<BillEditEvent> rowChange) {
+    private static BillEditListener listener(EditCallback afterEdit, EditCallback rowChange) {
         return new BillEditListener() {
-            @Override public void afterEdit(BillEditEvent event) { afterEdit.accept(event); }
-            @Override public void bodyRowChange(BillEditEvent event) { rowChange.accept(event); }
+            @Override public void afterEdit(BillEditEvent event) { afterEdit.call(event); }
+            @Override public void bodyRowChange(BillEditEvent event) { rowChange.call(event); }
         };
     }
 }

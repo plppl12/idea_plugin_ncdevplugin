@@ -585,8 +585,32 @@ public final class BmfSwingPublishDialog extends DialogWrapper {
         }
     }
 
+    /** 必填项在 label 上直接写明，录入格式放到控件的悬浮提示。 */
+    private static String required(String label) {
+        return label + "（必填）";
+    }
+
+    private void installFieldHints() {
+        code.setHint("功能编码（funcode）：必填，字母数字或下划线，注册时校验重复");
+        name.setToolTipText("功能名称：必填");
+        module.setHint("模块名：必填，字母开头，只允许字母数字下划线");
+        moduleCode.setHint("模块编码（own_module）：必填，字母数字或下划线");
+        parentFunction.setHint("上级功能（parent_id）：必填，从 NC6 功能参照选择");
+        organization.setHint("组织类型（orgtypecode）：必填，从组织类型参照选择");
+        menuCode.setHint("菜单编码（menuitemcode）：必填，注册时校验重复");
+        menuParent.setHint("上级菜单仅用于导航；NC6 的 sm_menuitemreg 没有父键列");
+        moduleTree.setHint("模块树仅用于辅助回填，不作为发布必填项");
+        basePackage.setToolTipText("Java 基础包名：必填，合法 Java 包名");
+        output.setToolTipText("SQL、源码与元数据统一输出目录：必填");
+        JBTextField menuNameField = extraFields.get("menuName");
+        if (menuNameField != null) {
+            menuNameField.setToolTipText("菜单名称：必填");
+        }
+    }
+
     @Override
     protected JComponent createCenterPanel() {
+        installFieldHints();
         JButton browse = new JButton("选择…");
         browse.addActionListener(event -> {
             var descriptor = FileChooserDescriptorFactory.createSingleFolderDescriptor();
@@ -606,24 +630,24 @@ public final class BmfSwingPublishDialog extends DialogWrapper {
                 .addLabeledComponent("当前组件", new com.intellij.ui.components.JBLabel(component))
                 .addLabeledComponent("主实体", new com.intellij.ui.components.JBLabel(entity))
                 .addLabeledComponent("节点类型", kind)
-                .addLabeledComponent("功能编码", code)
-                .addLabeledComponent("功能名称", name)
-                .addLabeledComponent("模块名", module)
-                .addLabeledComponent("模块编码", moduleCode)
-                .addLabeledComponent("上级功能", parentFunction)
-                .addLabeledComponent("组织类型", organization)
-                .addLabeledComponent("菜单编码（可选）", menuCode)
-                .addLabeledComponent("上级菜单", menuParent)
+                .addLabeledComponent(required("功能编码"), code)
+                .addLabeledComponent(required("功能名称"), name)
+                .addLabeledComponent(required("模块名"), module)
+                .addLabeledComponent(required("模块编码"), moduleCode)
+                .addLabeledComponent(required("上级功能"), parentFunction)
+                .addLabeledComponent(required("组织类型"), organization)
+                .addLabeledComponent(required("菜单编码"), menuCode)
+                .addLabeledComponent("上级菜单（辅助）", menuParent)
                 .addLabeledComponent("模块树（辅助回填）", moduleTree)
-                .addLabeledComponent("Java 基础包名", basePackage)
-                .addLabeledComponent("输出目录", directory)
+                .addLabeledComponent(required("Java 基础包名"), basePackage)
+                .addLabeledComponent(required("输出目录"), directory)
                 .addComponent(register)
                 .addComponent(backupRow)
                 .addComponent(replace)
                 .getPanel();
         JTabbedPane tabs = new JTabbedPane();
         tabs.addTab("节点和数据库", new JBScrollPane(general));
-        tabs.addTab("单据与模板", optionPage("菜单名称", "menuName", "菜单描述", "menuDescription",
+        tabs.addTab("单据与模板", optionPage(required("菜单名称"), "menuName", "菜单描述", "menuDescription",
                 "功能描述", "functionDescription", "帮助名称", "helpName", "单据类型", "billType", "单据类型名称", "billName",
                 "业务组件", "businessComponent", "单据日期字段", "billDate", "单据模板类型", "billTemplate",
                 "查询模板编码", "queryCode", "查询模板名称", "queryName", "打印模板编码", "printCode",
@@ -867,7 +891,25 @@ public final class BmfSwingPublishDialog extends DialogWrapper {
                 return;
             }
 
-            request();
+            BmfSwingNodePlan.Request request = request();
+            // 官方 UAP 功能菜单向导：上级节点、组织类型、菜单编码与菜单名称均为必填。
+            if (request.parentFunction.isBlank()) {
+                setErrorText("请选择上级功能节点编码（必填）", parentFunction);
+                return;
+            }
+            if (request.organizationType.isBlank()) {
+                setErrorText("请选择组织类型（必填）", organization);
+                return;
+            }
+            if (request.menuCode.isBlank()) {
+                setErrorText("请填写菜单编码（必填，注册时校验重复）", menuCode);
+                return;
+            }
+            JBTextField menuNameField = extraFields.get("menuName");
+            if (menuNameField == null || menuNameField.getText().isBlank()) {
+                setErrorText("请填写菜单名称（必填）", menuNameField == null ? name : menuNameField);
+                return;
+            }
             if (output.getText().isBlank()) throw new IllegalArgumentException("请选择输出目录");
             Path.of(output.getText().trim());
             if (register.isSelected() && dataSource.getSelectedItem() == null) {
@@ -900,6 +942,9 @@ public final class BmfSwingPublishDialog extends DialogWrapper {
             publishing = true;
             logDialog = new PublishLogDialog(project, TITLE + " · 发布日志");
             logDialog.start("节点 " + request.code + " · " + request.kind + " · " + dialect);
+            boolean willRegister = register.isSelected() && selected != null;
+            logDialog.initSteps(nc6Steps(willRegister, willRegister && backup.isSelected()));
+            logDialog.stepDone("记录本地发布历史");
             logDialog.showLog();
             prepare(project, file, snapshotForPublish, () -> snapshotSupplier.get(), request, outputDir, dialect,
                     register.isSelected() ? selected : null,
@@ -907,10 +952,27 @@ public final class BmfSwingPublishDialog extends DialogWrapper {
                     backupSuffix.getText().trim(), () -> unlock(), logDialog);
         } catch (Throwable error) {
             publishing = false;
-            if (logDialog != null) logDialog.finish("启动失败 · " + error.getMessage());
+            if (logDialog != null) logDialog.finishFailure("启动失败 · " + error.getMessage());
             report(project, "发布启动失败", error instanceof Exception ? (Exception) error
                     : new IllegalStateException(error), null, logDialog);
         }
+    }
+
+    /** NC6 发布的完整子步骤，按是否注册/备份动态增减。 */
+    private static List<String> nc6Steps(boolean register, boolean backup) {
+        List<String> steps = new ArrayList<>();
+        steps.add("记录本地发布历史");
+        steps.add("校验节点配置与文件");
+        if (register) {
+            steps.add("校验目标数据库注册项");
+        }
+        steps.add("生成文件与 SQL 预览");
+        steps.add("校验 BMF 快照");
+        steps.add(register ? "写入文件并执行注册 SQL" : "写入文件");
+        if (backup) {
+            steps.add("备份受影响表");
+        }
+        return steps;
     }
 
     /** 发布结束：解锁主表单，允许关闭或再次编辑重发。 */
@@ -977,14 +1039,18 @@ public final class BmfSwingPublishDialog extends DialogWrapper {
             public void run(@NotNull ProgressIndicator indicator) {
                 try {
                     logDialog.append("生成预览 · 校验节点配置");
+                    logDialog.stepRunning("校验节点配置与文件");
                     ProgressIndicator logged = new LoggingProgressIndicator(indicator, logDialog);
                     plan = BmfSwingNodePlan.prepare(BmfCanvasDocument.read(snapshot), request, dialect);
                     BmfSwingNodePublish.verifyFiles(plan, output.toRealPath(), replace);
+                    logDialog.stepDone("校验节点配置与文件");
                     if (source != null) {
+                        logDialog.stepRunning("校验目标数据库注册项");
                         logged.setText2("校验目标数据库 · " + dialect);
                         try (var connection = DatabaseConnections.connect(source)) {
                             BmfSwingNodePublish.verifyDatabase(connection, plan, logged, replace);
                         }
+                        logDialog.stepDone("校验目标数据库注册项");
                     }
                 } catch (ProcessCanceledException canceled) {
                     throw canceled;
@@ -1002,19 +1068,18 @@ public final class BmfSwingPublishDialog extends DialogWrapper {
                     logDialog.finish("已取消（项目或文件已关闭）");
                     return;
                 }
-                logDialog.append("预览已生成，等待确认");
-                if (!preview(project, plan, output, target, source != null, backup, replace, backupSuffix)
-                        .showAndGet()) {
-                    unlock.run();
-                    logDialog.finish("已取消预览");
-                    return;
-                }
+                // 预览页签直接加入日志窗口，不再弹第二个确认框；主表单点发布时已确认过。
+                logDialog.append("预览已生成 · 文件 / 注册 SQL / 删除 SQL 见本窗口页签");
+                addPreviewTabs(logDialog, plan, output, target, backup, replace, backupSuffix);
+                logDialog.stepDone("生成文件与 SQL 预览");
                 if (!file.isValid() || !snapshot.equals(current.get())) {
                     unlock.run();
-                    logDialog.finish("预览已过期");
+                    logDialog.stepFailed("校验 BMF 快照", "BMF 已修改");
+                    logDialog.finishFailure("预览已过期 · 主表单已解锁，可修改后重试");
                     report(project, "预览已过期", new IllegalStateException("BMF 已修改，请重新预览"), null, logDialog);
                     return;
                 }
+                logDialog.stepDone("校验 BMF 快照");
                 execute(project, plan, output, source, backup, replace, backupSuffix, unlock, logDialog);
             }
 
@@ -1027,7 +1092,7 @@ public final class BmfSwingPublishDialog extends DialogWrapper {
             @Override
             public void onThrowable(@NotNull Throwable error) {
                 unlock.run();
-                logDialog.finish("预览失败 · 主表单已解锁，可修改后重试");
+                logDialog.finishFailure("预览失败 · 主表单已解锁，可修改后重试");
                 report(project, "预览失败", error, source, logDialog);
             }
         }.queue();
@@ -1039,34 +1104,16 @@ public final class BmfSwingPublishDialog extends DialogWrapper {
         return UUID.nameUUIDFromBytes(identity.getBytes(StandardCharsets.UTF_8)).toString();
     }
 
-    private static DialogWrapper preview(Project project, BmfSwingNodePlan plan, Path output, String target,
-                                         boolean register, boolean backup, boolean replace, String backupSuffix) {
-        return new DialogWrapper(project) {
-            {
-                setTitle(TITLE);
-                setOKButtonText(register ? "确认发布" : "生成文件");
-                setCancelButtonText("取消");
-                getOKAction().putValue(DEFAULT_ACTION, Boolean.FALSE);
-                getCancelAction().putValue(DEFAULT_ACTION, Boolean.TRUE);
-                init();
-            }
-
-            @Override
-            protected JComponent createCenterPanel() {
-                JTabbedPane tabs = new JTabbedPane();
-                tabs.addTab("文件", scroll("节点 · " + plan.request.kind + "（查询及编辑预览）\n目标 · " + target
-                        + (backup ? "\n执行 SQL 前备份受影响表 · 表名后缀 " + (backupSuffix == null || backupSuffix.isEmpty()
-                        ? DatabaseTableBackup.defaultSuffix() : backupSuffix) : "")
-                        + (replace ? "\n重发时替换同主键注册记录和同路径文件" : "") + "\n目录 · " + output + "\n\n" + String.join("\n",
-                        plan.files.keySet())));
-                tabs.addTab("注册 SQL",
-                        scroll(plan.files.get(BmfSwingNodePlan.scriptPath(plan.request, "register.sql"))));
-                tabs.addTab("删除 SQL（仅生成）", scroll(plan.files.get(BmfSwingNodePlan.scriptPath(plan.request, "delete" +
-                        ".sql"))));
-                tabs.setPreferredSize(new Dimension(840, 530));
-                return tabs;
-            }
-        };
+    /** 把原独立预览窗的「文件 / 注册 SQL / 删除 SQL」页签加入日志窗口。 */
+    private static void addPreviewTabs(PublishLogDialog log, BmfSwingNodePlan plan, Path output, String target,
+                                       boolean backup, boolean replace, String backupSuffix) {
+        String head = "节点 · " + plan.request.kind + "（查询及编辑预览）\n目标 · " + target
+                + (backup ? "\n执行 SQL 前备份受影响表 · 表名后缀 " + (backupSuffix == null || backupSuffix.isEmpty()
+                ? DatabaseTableBackup.defaultSuffix() : backupSuffix) : "")
+                + (replace ? "\n重发时替换同主键注册记录和同路径文件" : "") + "\n目录 · " + output + "\n\n";
+        log.addTextTab("文件", head + String.join("\n", plan.files.keySet()));
+        log.addTextTab("注册 SQL", plan.files.get(BmfSwingNodePlan.scriptPath(plan.request, "register.sql")));
+        log.addTextTab("删除 SQL（仅生成）", plan.files.get(BmfSwingNodePlan.scriptPath(plan.request, "delete.sql")));
     }
 
     private static void execute(Project project, BmfSwingNodePlan plan, Path output, NCDataSourceVO source,
@@ -1080,9 +1127,14 @@ public final class BmfSwingPublishDialog extends DialogWrapper {
             public void run(@NotNull ProgressIndicator indicator) {
                 try (var connection = source == null ? null : DatabaseConnections.connect(source)) {
                     logDialog.append(source == null ? "开始生成文件" : "开始执行发布 SQL");
+                    logDialog.stepRunning(source == null ? "写入文件" : "写入文件并执行注册 SQL");
                     ProgressIndicator logged = new LoggingProgressIndicator(indicator, logDialog);
                     BmfSwingNodePublish.apply(plan, output, connection, backup, replace, backups, logged,
                             backupSuffix);
+                    logDialog.stepDone(source == null ? "写入文件" : "写入文件并执行注册 SQL");
+                    if (backup) {
+                        logDialog.stepDone("备份受影响表");
+                    }
                     applied = true;
                 } catch (ProcessCanceledException canceled) {
                     throw canceled;
@@ -1097,9 +1149,9 @@ public final class BmfSwingPublishDialog extends DialogWrapper {
                 unlock.run();
                 String done = (source == null ? "文件已生成" : "节点注册完成") + backupSummary();
                 logDialog.append(done);
-                logDialog.finish("发布完成 · 主表单已解锁，可关闭或再次发布");
-                showDetails(project, source == null ? "文件已生成" : "节点注册完成",
-                        output + "\n\n" + String.join("\n", plan.files.keySet()) + backupSummary());
+                logDialog.appendMultiline((source == null ? "文件已生成" : "节点注册完成")
+                        + " · " + output + backupSummary());
+                logDialog.finishSuccess("发布完成 · 主表单已解锁，可关闭或再次发布");
             }
 
             @Override
@@ -1110,7 +1162,7 @@ public final class BmfSwingPublishDialog extends DialogWrapper {
                     unlock.run();
                     logDialog.finish("发布已取消");
                     if (!backups.isEmpty()) {
-                        showDetails(project, "发布已取消", backupSummary());
+                        logDialog.appendMultiline("发布已取消" + backupSummary());
                     }
                 }
             }
@@ -1120,7 +1172,9 @@ public final class BmfSwingPublishDialog extends DialogWrapper {
                 refresh();
                 unlock.run();
                 logDialog.append("执行失败 · " + error.getMessage());
-                logDialog.finish("执行失败 · 主表单已解锁，可修改后重试");
+                logDialog.stepFailed(source == null ? "写入文件" : "写入文件并执行注册 SQL",
+                        error.getMessage());
+                logDialog.finishFailure("执行失败 · 主表单已解锁，可修改后重试");
                 report(project, "执行失败", error, source, logDialog);
             }
 

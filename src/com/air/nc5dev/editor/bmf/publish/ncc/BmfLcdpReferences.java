@@ -2,22 +2,19 @@ package com.air.nc5dev.editor.bmf.publish.ncc;
 
 import com.air.nc5dev.util.NcSearchQuery;
 import com.air.nc5dev.util.PinyinSearchUtil;
-import lombok.Getter;
-import lombok.Setter;
-import lombok.experimental.Accessors;
 
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.*;
 import java.util.stream.Collectors;
 
-@Getter
 public class BmfLcdpReferences {
     enum Kind {APP_CATEGORY, MOBILE_APP_CATEGORY, PARENT_MENU, USER_DEF_CATEGORY, PUBLISHED_APP, ORG_TYPE}
 
-    @Getter
-    @Setter
-    @Accessors(chain = true)
+    /**
+     * 显式写出访问器，保持与 Lombok @Getter/@Setter/@Accessors(chain = true) 完全一致的二进制接口，
+     * 避免命令行 javac 在没有 Lombok 注解处理器时无法单独编译本类。
+     */
     public static class Choice {
         String key;
         String value;
@@ -58,6 +55,87 @@ public class BmfLcdpReferences {
         @Override
         public String toString() {
             return name.isEmpty() ? value : name;
+        }
+
+        public String getKey() {
+            return key;
+        }
+
+        public Choice setKey(String key) {
+            this.key = key;
+            return this;
+        }
+
+        public String getValue() {
+            return value;
+        }
+
+        public Choice setValue(String value) {
+            this.value = value;
+            return this;
+        }
+
+        public String getCode() {
+            return code;
+        }
+
+        public Choice setCode(String code) {
+            this.code = code;
+            return this;
+        }
+
+        public String getName() {
+            return name;
+        }
+
+        public Choice setName(String name) {
+            this.name = name;
+            return this;
+        }
+
+        public String getScope() {
+            return scope;
+        }
+
+        public Choice setScope(String scope) {
+            this.scope = scope;
+            return this;
+        }
+
+        public String getParent() {
+            return parent;
+        }
+
+        public Choice setParent(String parent) {
+            this.parent = parent;
+            return this;
+        }
+
+        public String getPath() {
+            return path;
+        }
+
+        public Choice setPath(String path) {
+            this.path = path;
+            return this;
+        }
+
+        public String getEntity() {
+            return entity;
+        }
+
+        public Choice setEntity(String entity) {
+            this.entity = entity;
+            return this;
+        }
+
+        public boolean isGroup() {
+            return group;
+        }
+
+        public Choice setGroup(boolean group) {
+            this.group = group;
+            return this;
         }
     }
 
@@ -127,13 +205,9 @@ public class BmfLcdpReferences {
      * 按当前组件 mdid 过滤已发布应用（apptype=1）；query 只需一个参数（component）。
      */
     private static String PUBLISHED_APP_SQL =
-            "select tt.* from( SELECT a.pk_appregister, a.mdid, a.code, a.name, a.own_module, a.parent_id FROM " +
-                    "sm_appregister a "
-                    + " WHERE a.apptype = 1 AND COALESCE(a.dr, 0) = 0 AND a.mdid = ?  "
-                    + " UNION ALL "
-                    + " SELECT a1.pk_appregister, a1.mdid, a1.code, a1.name, a1.own_module, a1.parent_id"
-                    + " FROM sm_appregister a1 WHERE a1.apptype = 1 AND COALESCE(a1.dr, 0) = 0"
-                    + " AND a1.mdid != ?   ) tt ORDER BY tt.code, tt.name ";
+            "SELECT a.pk_appregister, a.code, a.code, a.name, a.own_module, a.parent_id "
+                    + "FROM sm_appregister a WHERE a.apptype = 1 AND COALESCE(a.dr, 0) = 0 AND a.mdid = ? "
+                    + "ORDER BY a.code, a.name";
 
     /**
      * NCC 代码定制/移动端：发布弹框"组织类型"下拉框的数据源，切换数据源时异步加载。
@@ -171,7 +245,6 @@ public class BmfLcdpReferences {
             query.setQueryTimeout(20);
             if (kind == Kind.PUBLISHED_APP) {
                 query.setString(1, component);
-                query.setString(2, component);
             }
             try (var rows = query.executeQuery()) {
                 while (rows.next()) {

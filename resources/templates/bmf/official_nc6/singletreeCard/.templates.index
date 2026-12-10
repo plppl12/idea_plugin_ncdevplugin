@@ -1,0 +1,16 @@
+META-INF/${funCode}.upm.tpl
+METADATA/${funCode}.bpf.tpl
+client/ace.client.${funCode}.funnode.tpl
+service/ace.service.${funCode}.service.tpl
+src/client/${clientPackName}.ace.handler.AceAddHandler.java.tpl
+src/client/${clientPackName}.ace.maintain.Ace${entityName}DataManager.java.tpl
+src/client/${clientPackName}.ace.maintain.Ace${entityName}Service.java.tpl
+src/client/${clientPackName}.ace.view.${entityName}_config.xml.tpl
+src/private/${implClassParaNew.impl}.java.tpl
+src/private/${servImplPackName}.ace.Ace${implPara.implName1}.java.tpl
+src/private/${servImplPackName}.ace.Ace${implPara.implName2}.java.tpl
+src/private/${servImplPackName}.ace.Ace${implPara.implName3}.java.tpl
+src/private/${servImplPackName}.ace.Ace${implPara.implName4}.java.tpl
+src/private/nc.impl.pub.ace.Ace${entityName}PubServiceImpl.java.tpl
+src/public/${itfFullClassName}.java.tpl
+uif2model/ace.uif2model.${funCode}.uif2model.tpl

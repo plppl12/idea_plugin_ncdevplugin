@@ -22,6 +22,19 @@ public final class BmfSwingNodePublish {
     private BmfSwingNodePublish() {
     }
 
+    /**
+     * 发布失败必须保留原始异常，不能被日志组件自身的问题覆盖。
+     * IDEA 运行时仍走 LogUtil；无 IDEA 上下文（单元测试/离线脚本）时由 JUL 兜底。
+     */
+    private static void logError(String message, Throwable error) {
+        try {
+            LogUtil.error(message, error);
+        } catch (Throwable loggingFailure) {
+            java.util.logging.Logger.getLogger(BmfSwingNodePublish.class.getName())
+                    .log(java.util.logging.Level.SEVERE, message, error);
+        }
+    }
+
     public static void verifyFiles(BmfSwingNodePlan plan, Path root) throws IOException {
         verifyFiles(plan, root, false);
     }
@@ -77,7 +90,7 @@ public final class BmfSwingNodePublish {
                 }
             } catch (SQLException error) {
                 error.printStackTrace();
-                LogUtil.error(error.toString(), error);
+                logError(error.toString(), error);
                 SQLException mismatch = new SQLException(row.table + " · " + error.getMessage(),
                         error.getSQLState(), error.getErrorCode(), error);
                 if (schemaFailure == null) schemaFailure = new SQLException("目标库注册表结构不匹配", mismatch);
@@ -204,7 +217,7 @@ public final class BmfSwingNodePublish {
             }
         } catch (Exception | Error error) {
             error.printStackTrace();
-            LogUtil.error(error.toString(), error);
+            logError(error.toString(), error);
 
             failure = error;
             if (transactionStarted && !committing) {
@@ -212,7 +225,7 @@ public final class BmfSwingNodePublish {
                     database.rollback();
                 } catch (SQLException rollback) {
                     rollback.printStackTrace();
-                    LogUtil.error(rollback.toString(), rollback);
+                    logError(rollback.toString(), rollback);
                     error.printStackTrace();
                     error.addSuppressed(rollback);
                 }
@@ -249,7 +262,7 @@ public final class BmfSwingNodePublish {
                 }
             } catch (IOException cleanup) {
                 if (failure != null) failure.addSuppressed(cleanup);
-                else com.intellij.openapi.diagnostic.Logger.getInstance(BmfSwingNodePublish.class).warn(cleanup);
+                else logError("清理临时发布文件失败", cleanup);
             }
         }
     }
@@ -293,7 +306,7 @@ public final class BmfSwingNodePublish {
                 statement.executeUpdate();
             } catch (SQLException error) {
                 error.printStackTrace();
-                LogUtil.error(error.toString(), error);
+                logError(error.toString(), error);
                 throw new SQLException("清理旧注册失败：" + row.table + " / " + row.id,
                         error.getSQLState(), error.getErrorCode(), error);
             }
@@ -314,7 +327,7 @@ public final class BmfSwingNodePublish {
                 if (statement.executeUpdate() != 1) throw new SQLException("插入结果不是一条记录");
             } catch (SQLException error) {
                 error.printStackTrace();
-                LogUtil.error(error.toString(), error);
+                logError(error.toString(), error);
                 throw new SQLException("注册 SQL 第 " + index + " 条失败\n" + row.script(plan.dialect),
                         error.getSQLState(), error.getErrorCode(), error);
             }

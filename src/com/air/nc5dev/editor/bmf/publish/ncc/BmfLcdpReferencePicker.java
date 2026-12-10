@@ -203,6 +203,7 @@ public final class BmfLcdpReferencePicker extends DialogWrapper {
         private final TextFieldWithBrowseButton input = new TextFieldWithBrowseButton();
         private final JButton clear = new JButton("清空");
         private String value = "";
+        private String hint = "";
 
         Field() {
             super(new BorderLayout(JBUI.scale(4), 0));
@@ -232,7 +233,9 @@ public final class BmfLcdpReferencePicker extends DialogWrapper {
         void setValue(String value, String label) {
             this.value = value == null ? "" : value;
             input.setText(label == null || label.isBlank() ? this.value : label);
-            input.setToolTipText(input.getText());
+            // 回填参照时保留格式提示，避免当前值把录入格式覆盖掉。
+            input.setToolTipText(hint.isBlank() ? input.getText()
+                    : hint + (input.getText().isBlank() ? "" : "（当前：" + input.getText() + "）"));
             clear.setEnabled(input.isEnabled() && !this.value.isBlank());
         }
 
@@ -243,8 +246,10 @@ public final class BmfLcdpReferencePicker extends DialogWrapper {
 
         /** 参照字段由外层面板承接悬浮提示，内部文本框同步设置，避免被自身提示覆盖。 */
         void setReferenceTooltip(String tip) {
-            input.setToolTipText(tip);
-            setToolTipText(tip);
+            this.hint = tip == null ? "" : tip;
+            input.setToolTipText(hint.isBlank() ? input.getText()
+                    : hint + (input.getText().isBlank() ? "" : "（当前：" + input.getText() + "）"));
+            setToolTipText(hint);
         }
     }
 }

@@ -7,7 +7,6 @@ import com.air.nc5dev.editor.bmf.ddl.BmfDdlDialect;
 import com.air.nc5dev.editor.bmf.ddl.BmfDdlPlan;
 import com.air.nc5dev.editor.bmf.generation.BmfCanvasCodeGeneration;
 import com.air.nc5dev.util.meta.consts.PropertyDataTypeEnum;
-import lombok.Getter;
 import org.dom4j.Element;
 
 import javax.lang.model.SourceVersion;
@@ -23,7 +22,53 @@ public final class BmfLcdpPlan {
     public static final String HISTORY_FORMAT = "1";
     public static final int CODE_SEQUENCE_DIGITS = 8;
 
-    @Getter
+    /*
+     * 官方 BIP2505 校验规则集中在此，弹框与 Plan 构造器共用，避免界面与生成链路出现两套标准。
+     * 依据：manager/main/index.e86dcc60.js 的 form controls、mobile/main/index.0d5a91a2.js、
+     * builder/plugin/{BillFeatures,DocFeatures,ControlScope,MobileEmbed,FetchBill,UserDef}PluginBuilder。
+     */
+    /** 官方 appcode / 应用编码：^\w+$，最长 50。 */
+    public static final String APP_CODE_RULE = "字母、数字或下划线，最长 50 位（^\\w+$）";
+    /** 官方 menucode / 菜单项编码：8-50 位、仅字母数字。 */
+    public static final String MENU_CODE_RULE = "8-50 位字母或数字（^[A-Za-z0-9]+$）";
+    /** 官方 pluBill.billtypecode：仅字母数字，最长 10。 */
+    public static final String BILL_TYPE_RULE = "1-10 位字母或数字（^[A-Za-z0-9]+$）";
+    /** 官方 pluControlScope.selectMode：固定 18 个枚举值。 */
+    public static final String CONTROL_MODE_RULE = "从固定的 18 个管理模式中选择：111/211/221/222/311/321/322/331/332/333/411/441/444/555/655/665/666/777";
+    /** 官方 pluFetch.srcTypeList：单据类型参照，逗号分隔。 */
+    public static final String FETCH_SOURCES_RULE = "一个或多个来源单据类型编码，逗号分隔，仅字母数字，例如 SO01,PO01";
+    /** 官方 pluMobile：应用分类参照 + appcode/appname 最长 40。 */
+    public static final String MOBILE_RULE = "移动应用分类必选；移动应用编码/名称必填且各不超过 40 位";
+    /** 官方 pluUserDef.defruleclassid：自定义项分类参照必选。 */
+    public static final String USER_DEF_RULE = "从自定义项分类参照中选择，最长 20 位";
+
+    public static final List<String> CONTROL_MODES = List.of("", "111", "211", "221", "222", "311", "321", "322",
+            "331", "332", "333", "411", "441", "444", "555", "655", "665", "666", "777");
+
+    public static boolean validAppCode(String value) {
+        return value != null && value.matches("[A-Za-z0-9_]{1,50}");
+    }
+
+    public static boolean validMenuCode(String value) {
+        return value != null && value.matches("[A-Za-z0-9]{8,50}");
+    }
+
+    public static boolean validBillType(String value) {
+        return value != null && value.matches("[A-Za-z0-9]{1,10}");
+    }
+
+    public static boolean validControlMode(String value) {
+        return value != null && CONTROL_MODES.contains(value);
+    }
+
+    public static boolean validFetchSources(String value) {
+        return value != null && value.matches("[A-Za-z0-9]+(,[A-Za-z0-9]+)*");
+    }
+
+    public static boolean validMobileCode(String value) {
+        return value != null && !value.isBlank() && value.length() <= 40;
+    }
+
     public enum Kind {
         DESKTOP("代码定制(NCC&高级版)", "NCC&高级版-低代码工厂-代码生成器"),
         REFERENCE("参照生成器(NCC&高级版)", "NCC&高级版-低代码工厂-参照生成器"),
@@ -42,7 +87,13 @@ public final class BmfLcdpPlan {
             return title;
         }
 
+        public String getTitle() {
+            return title;
+        }
 
+        public String getDesc() {
+            return desc;
+        }
     }
 
     public enum Layout {
@@ -97,16 +148,18 @@ public final class BmfLcdpPlan {
         Features(boolean fetchBill, boolean outExchange, boolean controlScope, boolean sharedWorkflow,
                  boolean mobileEmbed, boolean fiPlatform, String fetchSources, String controlMode,
                  String mobileClass, String mobileCode, String mobileName) {
-            if (fetchBill && (fetchSources == null || !fetchSources.matches("[A-Za-z0-9_,]{1,200}"))) {
-                throw new IllegalArgumentException("拉单需要填写来源单据类型编码（多个用逗号分隔）");
+            // 官方 pluFetch.srcTypeList 为单据类型参照（必填），不是自由文本。
+            if (fetchBill && !validFetchSources(fetchSources)) {
+                throw new IllegalArgumentException("拉单" + FETCH_SOURCES_RULE);
             }
-            if (controlScope && (controlMode == null || !controlMode.matches("[1-7]{3}"))) {
-                throw new IllegalArgumentException("管控范围管理模式为 3 位 1-7 数字，例如 333");
+            // 官方 pluControlScope.selectMode 是下拉枚举，不能用 [1-7]{3} 放行 123 这类非法值。
+            if (controlScope && !validControlMode(controlMode)) {
+                throw new IllegalArgumentException("管控范围" + CONTROL_MODE_RULE);
             }
-            if (mobileEmbed && ((mobileClass == null || !mobileClass.matches("[A-Za-z0-9_]{1,50}"))
-                    || (mobileCode == null || !mobileCode.matches("[A-Za-z0-9_]{1,50}"))
-                    || (mobileName == null || mobileName.isBlank()))) {
-                throw new IllegalArgumentException("内嵌移动应用需要填写移动应用分类、编码和名称");
+            // 官方 pluMobile：分类为参照必选，appcode / appname 必填且最长 40。
+            if (mobileEmbed && ((mobileClass == null || mobileClass.isBlank())
+                    || !validMobileCode(mobileCode) || !validMobileCode(mobileName))) {
+                throw new IllegalArgumentException("内嵌移动应用" + MOBILE_RULE);
             }
             this.fetchBill = fetchBill;
             this.outExchange = outExchange;
@@ -223,7 +276,7 @@ public final class BmfLcdpPlan {
             // 官方代码定制 menucode：8-50 位、仅字母数字（不含下划线）。
             // 必填性与 8 位下限在代码定制对话框校验；此处允许程序化调用留空（不写菜单项）。
             if (!menuCode.isEmpty() && !menuCode.matches("[A-Za-z0-9]{1,50}")) {
-                throw new IllegalArgumentException("菜单项编码只能包含字母或数字，最长 50 位");
+                throw new IllegalArgumentException("菜单项编码" + MENU_CODE_RULE);
             }
             this.functionType = Objects.requireNonNull(functionType);
             this.menuCode = menuCode;
@@ -315,15 +368,18 @@ public final class BmfLcdpPlan {
                  boolean vo, boolean metadata, boolean ddl, String moduleCode, String appCategory,
                  String orgType, String menuParent, String billType, PcOptions pc, Features features) {
             if (kind == null || layout == null || !module.matches("[A-Za-z][A-Za-z0-9_]*")
-                    || !code.matches("[A-Za-z0-9_]{1,50}") || name.isBlank()
+                    || !validAppCode(code) || name.isBlank()
                     || !SourceVersion.isName(javaPackage) || !javaPackage.startsWith("nccloud.web.")) {
-                throw new IllegalArgumentException("请检查应用名称、编码、模块和 nccloud.web 下的 Java 包名");
+                throw new IllegalArgumentException("请检查应用名称、应用编码（" + APP_CODE_RULE
+                        + "）、模块和 nccloud.web 下的 Java 包名");
             }
             if (!(front || java || vo || metadata || ddl)) {
                 throw new IllegalArgumentException("至少选择一种生成产物");
             }
-            if (!billType.isBlank() && (kind == Kind.REFERENCE || !billType.matches("[A-Za-z0-9_]{1,50}"))) {
-                throw new IllegalArgumentException("单据类型编码只能包含字母、数字和下划线");
+            // 官方 pluBill：^[A-Za-z0-9]+$ 且最长 10；移动入口 billtypecode 同正则但无长度限制。
+            if (!billType.isBlank() && (kind == Kind.REFERENCE
+                    || !(kind == Kind.MOBILE ? billType.matches("[A-Za-z0-9]+") : validBillType(billType)))) {
+                throw new IllegalArgumentException("单据类型编码" + BILL_TYPE_RULE);
             }
             // 官方三入口的 appcode/appname 必填、appcode 最大 50 位且 ^\w+$；appclass 必填并写回 code。
             if (kind == Kind.REFERENCE && name.length() > 20) {

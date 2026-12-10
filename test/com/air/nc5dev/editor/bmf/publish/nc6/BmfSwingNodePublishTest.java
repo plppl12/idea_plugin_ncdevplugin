@@ -99,27 +99,28 @@ final class BmfSwingNodePublishTest {
         BmfSwingNodePlan plan = masterDetailPlan();
         String script = plan.files.get("script/DEMO02/register.sql");
         assertContains("子表字段从聚合属性访问", script, "'lines.pk_line'");
-        assertContains("界面加载子表明细", plan.files.get("src/client/nc/demo/widget/client/NodePanel.java"),
-                "bill.getLineVOList()");
-        assertContains("聚合查询按主键加载已筛选的单据",
-                plan.files.get("src/private/nc/demo/widget/service/NodeQueryImpl.java"), "queryBillOfVOByPK");
+        assertContains("聚合 VO 暴露子表列表",
+                plan.files.get("src/public/nc/vo/demo/AggWidgetVO.java"), "getLineVOList()");
+        assertContains("官方维护代理按主键加载单据",
+                plan.files.get("src/client/nc.demo.widget.client.ace.serviceproxy.AceWidgetVOMaintainProxy.java"),
+                "queryBillByPK");
     }
 
     private static void verifyEditHandlers() throws Exception {
         BmfSwingNodePlan plan = masterDetailPlan();
-        String client = "src/client/nc/demo/widget/client/";
-        String panel = plan.files.get(client + "NodePanel.java");
-        String handler = plan.files.get(client + "NodeEditHandlers.java");
-        assertContains("卡片装载表头", panel, "setHeaderValueVO(selected.getParentVO())");
-        assertContains("卡片装载对应子表", panel, "card.getBillData().setBodyValueVO(\"line\", selected.getLineVOList()");
-        assertContains("在卡片上绑定事件", panel, "editHandlers.bind(card)");
-        assertContains("表头编辑前", handler, "card.setBillBeforeEditListenerHeadTail");
-        assertContains("表头编辑后", handler, "card.addBillEditListenerHeadTail");
-        assertContains("表体编辑前", handler, "card.addBodyEditListener2");
-        assertContains("表体编辑后", handler, "card.addEditListener");
-        assertContains("表体换行", handler, "afterBodyRowChange(card, tableCode, event)");
-        assertContains("默认参照组织", handler, "setPk_org(referenceValue(organization))");
-        assertContains("默认表体金额规则", handler, "card.setBodyValueAt(amount, row, \"namount\", tableCode)");
+        // 官方模板按事件类型拆成 4 个 AceXxxEditHandler，由 funnode 统一注册；
+        // 插件的编辑后事件优化（MaterialHandler.afterEdit）仍保留在 BAEHpara 中。
+        String client = "src/client/nc.demo.widget.client.ace.handler.";
+        String headAfter = plan.files.get(client + "AceHeadTailAfterEditHandler.java");
+        String headBefore = plan.files.get(client + "AceHeadTailBeforeEditHandler.java");
+        String bodyBefore = plan.files.get(client + "AceBodyBeforeEditHandler.java");
+        String bodyAfter = plan.files.get(client + "AceBodyAfterEditHandler.java");
+        assertContains("表头编辑后事件", headAfter, "CardHeadTailAfterEditEvent");
+        assertContains("表头编辑前事件", headBefore, "CardHeadTailBeforeEditEvent");
+        assertContains("表体编辑前事件", bodyBefore, "CardBodyBeforeEditEvent");
+        assertContains("表体编辑后事件", bodyAfter, "CardBodyAfterEditEvent");
+        assertContains("编辑事件在 funnode 注册", plan.files.get("client/ace.client.DEMO02.funnode"),
+                "AceBodyAfterEditHandler.java");
         assertEquals("表头位置", 0, editField(plan, "pk_widget").columns.get("pos"));
         assertEquals("明细位置", 1, editField(plan, "pk_line").columns.get("pos"));
         assertEquals("主键只读", 0, editField(plan, "pk_line").columns.get("editflag"));
@@ -136,10 +137,10 @@ final class BmfSwingNodePublishTest {
 
     private static void verifyXmlFormatting() throws Exception {
         BmfSwingNodePlan plan = masterDetailPlan();
-        String spring = plan.files.get("src/client/nc/demo/widget/client/node-config.xml");
-        assertContains("保留 Spring DTD", spring, "<!DOCTYPE beans PUBLIC");
-        assertContains("Spring 事件 Bean 缩进", spring, "\n    <bean id=\"editHandlers\"");
-        assertContains("UPM 公有接口缩进", plan.files.get("META-INF/DEMO02.upm"), "\n    <public>");
+        String spring = plan.files.get("src/client/nc.demo.widget.client.ace.view.WidgetVO_config.xml");
+        assertContains("官方 Spring xsd", spring, "spring-beans.xsd");
+        assertContains("Spring Bean 分行缩进", spring, "\n    <bean id=\"context\"");
+        assertContains("UPM 公有接口缩进", plan.files.get("META-INF/DEMO02.upm"), "\n\t<public>");
         assertContains("BPF 操作定义缩进", plan.files.get("METADATA/DEMO02.bpf"), "\n            <operationlist>");
     }
 
@@ -151,8 +152,11 @@ final class BmfSwingNodePublishTest {
         assertContains("生成查询条件", script, "INSERT INTO pub_query_condition");
         String templateId = (String) plan.rows.stream().filter(row -> row.table.equals("pub_billtemplet"))
                 .findFirst().orElseThrow().columns.get("pk_billtemplet");
-        String config = plan.files.get("src/client/nc/demo/widget/client/node-config.xml");
-        assertContains("界面配置沿用注册 ID", config, templateId);
+        // 官方 1:1 模板的输出名是 ${clientPackName}.ace.view.${entityName}_config.xml，
+        // 不再有旧插件自研的 client/node-config.xml；注册模板 ID 由 register.sql 与 rows 共享。
+        assertContains("注册脚本沿用模板 ID", script, templateId);
+        String config = plan.files.get("src/client/nc.demo.widget.client.ace.view.WidgetVO_config.xml");
+        assertContains("生成官方 Ace 界面配置", config, "id=\"maintainProxy\"");
         assertTrue("生成公共 VO", plan.files.containsKey("src/public/nc/vo/demo/WidgetVO.java"));
     }
 
@@ -248,18 +252,19 @@ final class BmfSwingNodePublishTest {
             var request = new BmfSwingNodePlan.Request(kind, "DEMO03", "档案", "demo", "9901",
                     "", "", "", "", "nc.demo.widget", options);
             var plan = BmfSwingNodePlan.prepare(BmfCanvasDocument.read(source), request, BmfDdlDialect.ORACLE);
-            String panel = plan.files.get("src/client/nc/demo/widget/client/NodePanel.java");
-            assertContains("生成维护动作", panel, "service().save(edited)");
+            String config = plan.files.get("src/client/nc.demo.widget.client.ace.view.WidgetVO_config.xml");
+            assertContains("官方设计配置", config, "id=\"templateContainer\"");
             if (kind == BmfSwingNodePlan.Kind.TREE_CARD) {
-                assertContains("树卡生成父子关系树", panel, "refreshTree(heads)");
+                assertContains("树卡生成维护数据模型", config, "ace.maintain.AceWidgetVODataManager");
             } else {
-                assertNotContains("档案面板使用列表", panel, "refreshTree(heads)");
+                assertNotContains("档案使用单据模型", config, "ace.maintain.AceWidgetVODataManager");
             }
-            assertContains("自定义接口类名", plan.files.get("src/public/nc/demo/widget/service/IWidgetTree.java"),
+            assertContains("自定义接口类名", plan.files.get("src/public/nc.demo.widget.service.IWidgetTree.java"),
                     "interface IWidgetTree");
             assertContains("生成可选注册", plan.files.get("script/DEMO03/register.sql"), "INSERT INTO bd_billtype");
-            assertContains("生成 UIF2 设计资源", plan.files.get("uif2model/DEMO03.uif2model"), "nodeKey=\"ot\"");
-            assertTrue("可独立禁用 BPF", !plan.files.containsKey("METADATA/DEMO03.bpf"));
+            assertContains("生成 UIF2 设计资源",
+                    plan.files.get("uif2model/ace.uif2model.DEMO03.uif2model"), "uif2element");
+            assertContains("官方固定生成 BPF", plan.files.get("METADATA/DEMO03.bpf"), "<operationlist>");
         }
     }
 

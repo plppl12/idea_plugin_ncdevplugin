@@ -36,6 +36,7 @@ public final class BmfLcdpPublish {
      */
     private static final DateTimeFormatter STAMP = DateTimeFormatter.ofPattern("uuuu_MM_dd_HH_mm_ss");
     public static final DateTimeFormatter NC_TIMESTAMP = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss");
+    private static final int SQL_TIMEOUT_SECONDS = 30;
 
     /* 界面查询 SQL：只用于插件读取目标库，不属于发布产物，因此内嵌在 Java 中而不是模板文件。
        只有发布最终生成的插入/更新数据库 SQL 与代码文件才走 templates。 */
@@ -1321,10 +1322,34 @@ public final class BmfLcdpPublish {
         if (!plan.settings.pc.userDefCategory.isBlank()) {
             checkUserDef(connection, plan);
         }
+        // 官方 pluFetch 用单据类型参照选择来源；手输编码时同样要求库中真实存在。
+        checkFetchSources(connection, plan);
         if (plan.businessFlow != null) {
             checkBusinessFlow(connection, plan, false);
         }
         return actual;
+    }
+
+    private static void checkFetchSources(Connection connection, BmfLcdpPlan plan) throws SQLException {
+        if (!plan.settings.features.fetchBill || plan.settings.features.fetchSources.isBlank()) {
+            return;
+        }
+        try (var query = connection.prepareStatement(
+                "SELECT COUNT(*) FROM bd_billtype WHERE pk_billtypecode = ? AND dr = 0")) {
+            query.setQueryTimeout(SQL_TIMEOUT_SECONDS);
+            for (String code : plan.settings.features.fetchSources.split(",")) {
+                String source = code.trim();
+                if (source.isEmpty()) {
+                    continue;
+                }
+                query.setString(1, source);
+                try (var rows = query.executeQuery()) {
+                    if (!rows.next() || rows.getInt(1) == 0) {
+                        throw new SQLException("拉单来源单据类型不存在：" + source);
+                    }
+                }
+            }
+        }
     }
 
     private static void checkBusinessFlow(Connection connection, BmfLcdpPlan plan, boolean registered)
