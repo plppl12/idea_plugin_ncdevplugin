@@ -122,18 +122,26 @@ final class BpfCellEditors {
     static final class TypeCellEditor extends AbstractCellEditor implements TableCellEditor {
         private final Project project;
         // Swing 组件一律在构造器内创建，避免 JRebel 重载时 UI 初始化器抛错。
-        private final ComboBox<String> types;
+        private final ComboBox<PropertyDataTypeEnum> types;
         private final JButton browse;
         private final JPanel panel;
         private String value = "";
 
         TypeCellEditor(Project project) {
             this.project = project;
-            List<String> typeCodes = new ArrayList<>();
-            for (PropertyDataTypeEnum type : baseTypes()) {
-                typeCodes.add(type.dataType);
-            }
-            this.types = new ComboBox<>(typeCodes.toArray(new String[0]));
+            // 直接放入 NC 官方类型枚举；下拉显示可读的类型名（typeDisplayName），回写仍是 dataType 编码。
+            this.types = new ComboBox<>(baseTypes().toArray(new PropertyDataTypeEnum[0]));
+            this.types.setRenderer(new DefaultListCellRenderer() {
+                @Override
+                public Component getListCellRendererComponent(JList<?> list, Object val, int index,
+                                                              boolean isSelected, boolean cellHasFocus) {
+                    Component c = super.getListCellRendererComponent(list, val, index, isSelected, cellHasFocus);
+                    if (c instanceof JLabel && val instanceof PropertyDataTypeEnum) {
+                        ((JLabel) c).setText(((PropertyDataTypeEnum) val).typeDisplayName);
+                    }
+                    return c;
+                }
+            });
             this.browse = new JButton("…");
             this.panel = new JPanel(new BorderLayout(JBUI.scale(2), 0));
             types.setEditable(true);
@@ -154,18 +162,29 @@ final class BpfCellEditors {
         public Component getTableCellEditorComponent(JTable table, Object current, boolean selected,
                                                      int row, int column) {
             value = current == null ? "" : String.valueOf(current);
-            types.setSelectedItem(value);
-            types.getEditor().setItem(value);
+            // 单元格里存的是编码或历史显示名，反查回枚举后选中；工程实体/未知值仍按文本展示。
+            PropertyDataTypeEnum match = PropertyDataTypeEnum.agest(value, null);
+            types.setSelectedItem(match);
+            types.getEditor().setItem(match == null ? value : match.typeDisplayName);
             return panel;
         }
 
         @Override
         public Object getCellEditorValue() {
+            Object selected = types.getSelectedItem();
+            if (selected instanceof PropertyDataTypeEnum) {
+                // 官方 dataType 存的是 BS0000 编码，不是显示名。
+                value = ((PropertyDataTypeEnum) selected).dataType;
+                return value;
+            }
+            // 用户手输的文本（可能是显示名或工程实体标识），尽量归一化回官方编码。
             Object editorItem = types.getEditor().getItem();
             if (editorItem == null) {
-                editorItem = types.getSelectedItem();
+                editorItem = selected;
             }
-            value = editorItem == null ? "" : String.valueOf(editorItem);
+            String text = editorItem == null ? "" : String.valueOf(editorItem);
+            PropertyDataTypeEnum match = PropertyDataTypeEnum.agest(text, null);
+            value = match == null ? text : match.dataType;
             return value;
         }
 
@@ -180,8 +199,9 @@ final class BpfCellEditors {
                 return;
             }
             value = picked.get(0).key();
-            types.setSelectedItem(value);
-            types.getEditor().setItem(value);
+            PropertyDataTypeEnum match = PropertyDataTypeEnum.agest(value, null);
+            types.setSelectedItem(match);
+            types.getEditor().setItem(match == null ? value : match.typeDisplayName);
         }
     }
 

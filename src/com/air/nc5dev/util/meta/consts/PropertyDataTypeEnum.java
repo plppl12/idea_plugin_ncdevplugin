@@ -172,4 +172,9 @@ public enum PropertyDataTypeEnum {
     public final String dataType;
     public final String dbtype;
     public final String fieldType;
+
+    @Override
+    public String toString() {
+        return typeDisplayName;
+    }
 }
