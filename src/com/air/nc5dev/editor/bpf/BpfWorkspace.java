@@ -624,30 +624,48 @@ final class BpfWorkspace implements BpfContracts.Workspace {
         private Dimension layoutSize(Container target, boolean preferred) {
             synchronized (target.getTreeLock()) {
                 Insets insets = target.getInsets();
-                int maxWidth = target.getWidth() - insets.left - insets.right;
-                if (maxWidth <= 0) {
-                    maxWidth = target.getPreferredSize().width;
+                int hgap = getHgap();
+                int vgap = getVgap();
+                // 绝不能调用 target.getPreferredSize()：target 自身就用这个 WrapLayout，
+                // 会形成 preferredLayoutSize→layoutSize→getPreferredSize 的无限递归（StackOverflowError）。
+                // 容器尚未布局(getWidth()==0)时，沿父容器链找一个可用宽度。
+                int available = target.getWidth();
+                if (available <= 0) {
+                    for (Container parent = target.getParent();
+                         parent != null && available <= 0;
+                         parent = parent.getParent()) {
+                        available = parent.getWidth();
+                    }
                 }
+                int maxWidth = available - insets.left - insets.right;
+                if (maxWidth <= 0) maxWidth = Integer.MAX_VALUE; // 完全拿不到宽度时按单行处理
                 int shown = 0;
                 int rowWidth = 0;
                 int rowHeight = 0;
                 int totalHeight = 0;
+                int maxRowWidth = 0;
                 for (int i = 0; i < target.getComponentCount(); i++) {
                     java.awt.Component c = target.getComponent(i);
                     if (!c.isVisible()) continue;
                     Dimension d = preferred ? c.getPreferredSize() : c.getMinimumSize();
                     if (shown > 0 && rowWidth + d.width > maxWidth) {
-                        totalHeight += rowHeight + getVgap();
+                        totalHeight += rowHeight + vgap;
+                        maxRowWidth = Math.max(maxRowWidth, rowWidth - hgap);
                         rowWidth = 0;
                         rowHeight = 0;
                         shown = 0;
                     }
-                    rowWidth += d.width + getHgap();
+                    rowWidth += d.width + hgap;
                     rowHeight = Math.max(rowHeight, d.height);
                     shown++;
                 }
-                if (shown > 0) totalHeight += rowHeight;
-                return new Dimension(maxWidth + insets.left + insets.right,
+                if (shown > 0) {
+                    totalHeight += rowHeight;
+                    maxRowWidth = Math.max(maxRowWidth, rowWidth - hgap);
+                }
+                // 宽度取内容实际最大行宽，而不是容器宽度，避免把按钮撑满整行；
+                // 也不能用 maxWidth（拿不到宽度时是 Integer.MAX_VALUE）。
+                return new Dimension(maxRowWidth + insets.left + insets.right,
                         totalHeight + insets.top + insets.bottom);
             }
         }

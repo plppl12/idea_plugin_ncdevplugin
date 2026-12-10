@@ -7,6 +7,7 @@ import com.air.nc5dev.editor.bpf.model.BpfOpInterface;
 import com.air.nc5dev.editor.bpf.model.BpfOperation;
 import com.air.nc5dev.editor.common.PickerItem;
 import com.air.nc5dev.editor.common.SearchTreePickerDialog;
+import com.air.nc5dev.util.meta.consts.PropertyDataTypeEnum;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.ui.ComboBox;
 import com.intellij.openapi.ui.Messages;
@@ -388,6 +389,17 @@ final class BpfInterfaceView extends JPanel {
             }
             if (field.kind == Kind.ENUM) {
                 return BpfWorkspace.optionDisplay(field.optionsKey, value);
+            }
+            if (field.kind == Kind.TYPE) {
+                // 单元格存的是官方 dataType 编码，显示时反查成可读类型名；工程实体/未知值原样显示。
+                PropertyDataTypeEnum type = PropertyDataTypeEnum.ofType(value);
+                if (type != null) {
+                    return type.typeDisplayName;
+                }
+                PropertyDataTypeEnum byName = PropertyDataTypeEnum.agest(value, null);
+                if (byName != null) {
+                    return byName.typeDisplayName;
+                }
             }
             return value;
         }
