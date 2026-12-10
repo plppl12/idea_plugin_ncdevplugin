@@ -15,7 +15,7 @@ import java.util.Map;
  * SQL，由调用方和注册语句一起放进同一个事务执行。主键用 {@link BmfLcdpPublish#recordId}
  * 按 componentid + kind + code 生成稳定的 20 位 ID，重复发布同一应用命中同一条记录（幂等）。</p>
  */
-final class BmfLcdpHistoryWriter {
+public final class BmfLcdpHistoryWriter {
 
     private static final String VERSION = "2505";
 
@@ -24,14 +24,14 @@ final class BmfLcdpHistoryWriter {
      * 字段列序：pk_history（主键）、pk_appregister、page_type、componentid、version、history_data、
      * creator、createtime、dr、ts。history_data 为整个表单 JSON（官方 CfyHistoryVO.history_data）。
      */
-    static String DESKTOP_TABLE = "cfy_history";
+    public static String DESKTOP_TABLE = "cfy_history";
 
     /**
      * NCC 移动代码定制（MOBILE，发布弹框"发布/下载"按钮）回写表 cfy_mobile_history。
      * 字段列序：pk_history（主键）、pk_appregister、page_type、componentid、version、config_data、
      * creator、creationtime、dr、ts。注意时间列名为 creationtime（官方 HistoryVO.creationtime）。
      */
-    static String MOBILE_TABLE = "cfy_mobile_history";
+    public static String MOBILE_TABLE = "cfy_mobile_history";
 
     /**
      * NCC 参照生成器（REFERENCE，发布弹框"下载代码"按钮）回写表 cfy_ref_history。
@@ -39,7 +39,7 @@ final class BmfLcdpHistoryWriter {
      * download_config、download_result、dr、ts。download_config / download_result 是官方
      * RefHistoryVO 的两个 JSON 列（各参照配置的生成开关与产物路径）。
      */
-    static String REFERENCE_TABLE = "cfy_ref_history";
+    public static String REFERENCE_TABLE = "cfy_ref_history";
 
     private BmfLcdpHistoryWriter() {
     }
@@ -53,7 +53,7 @@ final class BmfLcdpHistoryWriter {
      * @param downloadResultJson  参照产物路径 JSON（indexJs/frontLang/actions/authXmls），仅 REFERENCE 使用
      * @return 可直接交给 connection.createStatement().executeUpdate() 的语句列表（每个入口 2 条）
      */
-    static List<String> writebackStatements(BmfLcdpPlan plan, String configJson,
+    public static List<String> writebackStatements(BmfLcdpPlan plan, String configJson,
                                             String downloadConfigJson, String downloadResultJson) {
         BmfLcdpPlan.Kind kind = plan.settings.kind();
         String id = BmfLcdpPublish.recordId(plan, "history/" + kind.name().toLowerCase(Locale.ROOT));

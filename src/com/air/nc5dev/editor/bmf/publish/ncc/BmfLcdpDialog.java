@@ -130,6 +130,8 @@ public final class BmfLcdpDialog extends DialogWrapper {
     private final Path root;
     private final Path frontend;
     private final Supplier<String> snapshotSupplier;
+    /** 参数录入项与特性的映射：字段常驻显示，只按勾选状态切换可编辑性。 */
+    private final List<FeatureControl> featureControls = new ArrayList<>();
 
     private BmfLcdpDialog(Project project, VirtualFile file, BmfLcdpPlan.Kind kind, String snapshot, Path root,
                           Path frontend, Supplier<String> current) throws Exception {
@@ -237,11 +239,8 @@ public final class BmfLcdpDialog extends DialogWrapper {
         setTitle(kind.toString());
         setOKButtonText("执行发布");
         bindReferences();
-        billType.setEnabled(kind != BmfLcdpPlan.Kind.DESKTOP);
         billFeature.addItemListener(event -> {
-            boolean selected = billFeature.isSelected();
-            billType.setEnabled(kind != BmfLcdpPlan.Kind.DESKTOP || selected);
-            if (!selected) {
+            if (!billFeature.isSelected()) {
                 approvalFlow.setSelected(false);
                 codeRule.setSelected(false);
                 openApi.setSelected(false);
@@ -264,15 +263,13 @@ public final class BmfLcdpDialog extends DialogWrapper {
                 businessFlow.setSelected(false);
             }
         });
-        archiveReference.setEnabled(false);
-        archiveStatus.setEnabled(false);
-        archiveFeature.addItemListener(event -> {
-            archiveReference.setEnabled(archiveFeature.isSelected());
-            archiveStatus.setEnabled(archiveFeature.isSelected());
-        });
-        userDefCategory.setReferenceEnabled(false);
-        userDefFeature.addItemListener(event -> userDefCategory.setReferenceEnabled(userDefFeature.isSelected()));
+        // 参数项常驻显示，勾选特性后才可编辑；旧的 enable/disable 监听器由 FeatureControl 统一接管。
+        for (JBCheckBox gate : List.of(billFeature, archiveFeature, userDefFeature,
+                fetchBill, controlScope, mobileEmbed)) {
+            gate.addItemListener(event -> applyFeatureControls());
+        }
         init();
+        applyFeatureControls();
         if (kind == BmfLcdpPlan.Kind.DESKTOP || kind == BmfLcdpPlan.Kind.MOBILE) {
             javax.swing.SwingUtilities.invokeLater(() -> {
                 if (!isDisposed()) {
@@ -342,15 +339,16 @@ public final class BmfLcdpDialog extends DialogWrapper {
         tabs.addTab("页面配置", page.getPanel());
         if (kind == BmfLcdpPlan.Kind.DESKTOP) {
             FormBuilder parameters = FormBuilder.createFormBuilder()
-                    .addLabeledComponent("单据类型编码", billType)
+                    .addLabeledComponent("单据类型编码", featureField(billType, billFeature))
                     .addComponent(listDetails).addComponent(embeddedReports)
-                    .addLabeledComponent("档案参照", archiveReference).addComponent(archiveStatus)
-                    .addLabeledComponent("用户定义属性组分类", userDefCategory)
-                    .addLabeledComponent("拉单来源单据类型（逗号分隔）", fetchSources)
-                    .addLabeledComponent("管控范围管理模式（如 333）", controlMode)
-                    .addLabeledComponent("移动应用分类", mobileClass)
-                    .addLabeledComponent("移动应用编码", mobileCode)
-                    .addLabeledComponent("移动应用名称", mobileName);
+                    .addLabeledComponent("档案参照", featureField(archiveReference, archiveFeature))
+                    .addComponent(featureField(archiveStatus, archiveFeature))
+                    .addLabeledComponent("用户定义属性组分类", featureField(userDefCategory, userDefFeature))
+                    .addLabeledComponent("拉单来源单据类型（逗号分隔）", featureField(fetchSources, fetchBill))
+                    .addLabeledComponent("管控范围管理模式（如 333）", featureField(controlMode, controlScope))
+                    .addLabeledComponent("移动应用分类", featureField(mobileClass, mobileEmbed))
+                    .addLabeledComponent("移动应用编码", featureField(mobileCode, mobileEmbed))
+                    .addLabeledComponent("移动应用名称", featureField(mobileName, mobileEmbed));
             tabs.addTab("参数配置", parameters.getPanel());
         }
         JPanel backupRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 0));
@@ -459,6 +457,72 @@ public final class BmfLcdpDialog extends DialogWrapper {
         panel.add(options, BorderLayout.NORTH);
         panel.add(description, BorderLayout.CENTER);
         return panel;
+    }
+
+    /**
+     * 参数录入项常驻显示，只按特性勾选状态切换可编辑性。
+     * 外层容器承接悬浮提示，避免部分外观下禁用组件不派发 tooltip 事件。
+     */
+    private JComponent featureField(JComponent field, JBCheckBox... gates) {
+        JPanel holder = new JPanel(new BorderLayout(0, 0));
+        holder.setOpaque(false);
+        holder.add(field, BorderLayout.CENTER);
+        featureControls.add(new FeatureControl(field, holder, gates));
+        return holder;
+    }
+
+    private void applyFeatureControls() {
+        featureControls.forEach(FeatureControl::apply);
+    }
+
+    /** 特性→录入项映射，行为对标官方 allBuilder.controls，但不隐藏字段，只切换可编辑状态。 */
+    private static final class FeatureControl {
+        private final JComponent field;
+        private final JComponent hover;
+        private final List<JBCheckBox> gates;
+        private final String baseTip;
+        private final Color baseBackground;
+
+        FeatureControl(JComponent field, JComponent hover, JBCheckBox... gates) {
+            this.field = field;
+            this.hover = hover;
+            this.gates = List.of(gates);
+            this.baseTip = field.getToolTipText();
+            this.baseBackground = field.getBackground();
+        }
+
+        void apply() {
+            boolean unlocked = gates.stream().allMatch(JBCheckBox::isSelected);
+            String tip = unlocked ? baseTip : "勾选「" + gateNames() + "」后才可编辑";
+            hover.setToolTipText(tip);
+            if (field instanceof BmfLcdpReferencePicker.Field) {
+                BmfLcdpReferencePicker.Field reference = (BmfLcdpReferencePicker.Field) field;
+                reference.setReferenceEnabled(unlocked);
+                reference.setReferenceTooltip(tip);
+            } else if (field instanceof javax.swing.text.JTextComponent) {
+                javax.swing.text.JTextComponent text = (javax.swing.text.JTextComponent) field;
+                text.setEditable(unlocked);
+                text.setToolTipText(tip);
+                // 保持组件 enabled，禁用态仅用背景色提示，保证悬浮说明仍然可见。
+                Color locked = UIManager.getColor("TextField.disabledBackground");
+                text.setBackground(unlocked ? baseBackground
+                        : locked == null ? UIManager.getColor("Panel.background") : locked);
+            } else {
+                field.setEnabled(unlocked);
+                field.setToolTipText(tip);
+            }
+        }
+
+        private String gateNames() {
+            StringBuilder names = new StringBuilder();
+            for (JBCheckBox gate : gates) {
+                if (names.length() > 0) {
+                    names.append("、");
+                }
+                names.append(gate.getText());
+            }
+            return names.toString();
+        }
     }
 
     private static JBCheckBox unavailableFeature(String name) {
@@ -1248,6 +1312,7 @@ public final class BmfLcdpDialog extends DialogWrapper {
         mobileClass.setText(features.mobileClass);
         mobileCode.setText(features.mobileCode);
         mobileName.setText(features.mobileName);
+        applyFeatureControls();
     }
 
     @Override

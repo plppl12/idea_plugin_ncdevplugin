@@ -1,5 +1,7 @@
 package com.air.nc5dev.editor.bmf.publish.ncc;
 
+import com.air.nc5dev.editor.bmf.publish.generate_ncc_pc.BmfLcdpPcPages;
+
 import com.air.nc5dev.editor.bmf.ddl.BmfDdlDialect;
 import com.air.nc5dev.editor.bmf.generation.BmfJavaOutput;
 import com.air.nc5dev.editor.database.DatabaseConnections;
@@ -28,12 +30,12 @@ import java.util.*;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
-final class BmfLcdpPublish {
+public final class BmfLcdpPublish {
     /**
      * 发布脚本目录名：年_月_日_时_分_秒（如 2026_12_08_21_23_07）。
      */
     private static final DateTimeFormatter STAMP = DateTimeFormatter.ofPattern("uuuu_MM_dd_HH_mm_ss");
-    static final DateTimeFormatter NC_TIMESTAMP = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss");
+    public static final DateTimeFormatter NC_TIMESTAMP = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss");
     private static final String RECORD = "lcdp.properties";
 
     /* 界面查询 SQL：只用于插件读取目标库，不属于发布产物，因此内嵌在 Java 中而不是模板文件。
@@ -129,7 +131,7 @@ final class BmfLcdpPublish {
     private BmfLcdpPublish() {
     }
 
-    static final class History {
+    public static final class History {
         private final Path directory;
         private final BmfLcdpPlan.Settings settings;
         private final BmfDdlDialect dialect;
@@ -164,7 +166,7 @@ final class BmfLcdpPublish {
         }
     }
 
-    static List<History> history(Path module, BmfLcdpPlan.Kind kind, String component) throws IOException {
+    public static List<History> history(Path module, BmfLcdpPlan.Kind kind, String component) throws IOException {
         Path script = module.resolve("script");
         if (!Files.isDirectory(script)) {
             return List.of();
@@ -229,9 +231,9 @@ final class BmfLcdpPublish {
         return Boolean.parseBoolean(properties.getProperty(key));
     }
 
-    static final class OfficialHistory {
-        final String id;
-        final String label;
+    public static final class OfficialHistory {
+        public final String id;
+        public final String label;
 
         OfficialHistory(String id, String label) {
             this.id = id;
@@ -244,7 +246,7 @@ final class BmfLcdpPublish {
         }
     }
 
-    static List<OfficialHistory> officialHistory(Connection connection, BmfLcdpPlan.Kind kind, String component)
+    public static List<OfficialHistory> officialHistory(Connection connection, BmfLcdpPlan.Kind kind, String component)
             throws SQLException {
         String query;
         switch (kind) {
@@ -284,7 +286,7 @@ final class BmfLcdpPublish {
         }
     }
 
-    static String officialDesktopHistoryConfig(Connection connection, String component, String id) throws SQLException {
+    public static String officialDesktopHistoryConfig(Connection connection, String component, String id) throws SQLException {
         try (var query = connection.prepareStatement(DESKTOP_HISTORY_CONFIG_SQL)) {
             query.setQueryTimeout(20);
             query.setString(1, id);
@@ -316,15 +318,15 @@ final class BmfLcdpPublish {
         }
     }
 
-    static final class PublishedApplication {
-        final String name;
-        final String moduleCode;
-        final String category;
-        final String orgType;
-        final BmfLcdpPlan.FunctionType functionType;
-        final String menuParent;
-        final String menuCode;
-        final String menuName;
+    public static final class PublishedApplication {
+        public final String name;
+        public final String moduleCode;
+        public final String category;
+        public final String orgType;
+        public final BmfLcdpPlan.FunctionType functionType;
+        public final String menuParent;
+        public final String menuCode;
+        public final String menuName;
 
         PublishedApplication(java.sql.ResultSet row) throws SQLException {
             name = row.getString(1);
@@ -343,7 +345,7 @@ final class BmfLcdpPublish {
         }
     }
 
-    static PublishedApplication publishedApplication(Connection connection, String component, String code)
+    public static PublishedApplication publishedApplication(Connection connection, String component, String code)
             throws SQLException {
         try (var query = connection.prepareStatement(PUBLISHED_APP_SQL)) {
             query.setQueryTimeout(20);
@@ -369,7 +371,7 @@ final class BmfLcdpPublish {
         java.util.logging.Logger.getLogger(BmfLcdpPublish.class.getName()).fine(message);
     }
 
-    static String formatDesktopHistory(Object value) throws SQLException {
+    public static String formatDesktopHistory(Object value) throws SQLException {
         String json;
         if (value instanceof byte[]) {
             byte[] bytes = (byte[]) value;
@@ -536,7 +538,7 @@ final class BmfLcdpPublish {
         return (int) size;
     }
 
-    static String registrationSql(BmfLcdpPlan plan) {
+    public static String registrationSql(BmfLcdpPlan plan) {
         return registrationSql(plan, registrationStatements(plan));
     }
 
@@ -544,20 +546,20 @@ final class BmfLcdpPublish {
         if (statements.isEmpty()) {
             return "";
         }
-        String script = CodeTemplates.render("bmf/lcdp/sql/publish.sql", Map.of("statements", statements));
+        String script = BmfLcdpTemplates.sql(plan, "publish.sql", Map.of("statements", statements));
         switch (plan.dialect) {
             case SQLSERVER:
-                return CodeTemplates.render("bmf/lcdp/sql/sqlserver/publish.sql", Map.of("script", script));
+                return BmfLcdpTemplates.sql(plan, "sqlserver/publish.sql", Map.of("script", script));
             case MYSQL:
             case POSTGRESQL:
             case KINGBASE:
-                return CodeTemplates.render("bmf/lcdp/sql/start-transaction/publish.sql", Map.of("script", script));
+                return BmfLcdpTemplates.sql(plan, "start-transaction/publish.sql", Map.of("script", script));
             default:
                 return script;
         }
     }
 
-    static List<String> registrationStatements(BmfLcdpPlan plan) {
+    public static List<String> registrationStatements(BmfLcdpPlan plan) {
         return registrations(plan).stream().flatMap(row -> row.statements.stream())
                 .collect(java.util.stream.Collectors.toList());
     }
@@ -679,9 +681,9 @@ final class BmfLcdpPublish {
         }
     }
 
-    static String deletionSql(BmfLcdpPlan plan) {
+    public static String deletionSql(BmfLcdpPlan plan) {
         List<Map<String, String>> targets = deletionTargets(registrations(plan));
-        return targets.isEmpty() ? "" : CodeTemplates.render("bmf/lcdp/sql/delete.sql", Map.of("targets", targets));
+        return targets.isEmpty() ? "" : BmfLcdpTemplates.sql(plan, "delete.sql", Map.of("targets", targets));
     }
 
     private static List<Map<String, String>> deletionTargets(List<Registration> rows) {
@@ -713,7 +715,8 @@ final class BmfLcdpPublish {
             }
             if (plan.businessFlow != null) {
                 // Update the platform bill type in place. It may already be used by other application nodes.
-                result.add(new Registration("bd_billtype", null, List.of(BmfLcdpTemplates.render("business-flow.sql",
+                result.add(new Registration("bd_billtype", null, List.of(BmfLcdpTemplates.render(
+                        BmfLcdpTemplates.folder(plan), "business-flow.sql",
                                 Map.of("billType", literal(plan, settings.billType()), "component", literal(plan,
                                         plan.componentName)))
                         .stripTrailing())));
@@ -822,7 +825,7 @@ final class BmfLcdpPublish {
     /**
      * CONFIG_JSON 是 BLOB：按方言把 JSON 文本转换为可写库的二进制字面量。
      */
-    static String blobLiteral(BmfLcdpPlan plan, String json) {
+    public static String blobLiteral(BmfLcdpPlan plan, String json) {
         byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
         if (bytes.length > 1900 && (plan.dialect == BmfDdlDialect.ORACLE || plan.dialect == BmfDdlDialect.DM)) {
             throw new IllegalArgumentException("参照展示字段过多，config_json 超过 Oracle VARCHAR2 单次转换上限");
@@ -919,7 +922,8 @@ final class BmfLcdpPublish {
                     "menuitemcode", literal(plan, menuCode), "menuitemname", literal(plan, menuName),
                     "parentcode", parent,
                     "pk_menu",
-                    "(" + BmfLcdpTemplates.render("parent-menu-location.sql", Map.of("code", parent)).strip() + ")")));
+                    "(" + BmfLcdpTemplates.render(BmfLcdpTemplates.folder(plan), "parent-menu-location.sql",
+                            Map.of("code", parent)).strip() + ")")));
         }
         return result;
     }
@@ -1070,7 +1074,7 @@ final class BmfLcdpPublish {
         }
     }
 
-    static Registration upsert(BmfLcdpPlan plan, String table, String idColumn, String id,
+    public static Registration upsert(BmfLcdpPlan plan, String table, String idColumn, String id,
                                Map<String, String> fields) {
         Map<String, String> values = new java.util.TreeMap<>(fields);
         values.put("dr", "0");
@@ -1080,18 +1084,17 @@ final class BmfLcdpPublish {
         String key = idColumn + " = " + literal(plan, id);
         String insert = plan.dialect == BmfDdlDialect.ORACLE || plan.dialect == BmfDdlDialect.DM
                 ? "oracle/insert-if-missing.sql" : "insert-if-missing.sql";
-        String prefix = "bmf/lcdp/sql/";
-        return new Registration(table, key, List.of(CodeTemplates.render(prefix + "update.sql",
+        return new Registration(table, key, List.of(BmfLcdpTemplates.sql(plan, "update.sql",
                         Map.of("table", table, "assignments", assignment, "key", key)).stripTrailing(),
-                CodeTemplates.render(prefix + insert, Map.of("table", table, "key", key,
+                BmfLcdpTemplates.sql(plan, insert, Map.of("table", table, "key", key,
                         "columns", idColumn + ", " + String.join(", ", values.keySet()),
                         "values", literal(plan, id) + ", " + String.join(", ", values.values()))).stripTrailing()));
     }
 
-    static final class Registration {
-        final String table;
-        final String key;
-        final List<String> statements;
+    public static final class Registration {
+        public final String table;
+        public final String key;
+        public final List<String> statements;
 
         Registration(String table, String key, List<String> statements) {
             this.table = table;
@@ -1104,7 +1107,7 @@ final class BmfLcdpPublish {
         return recordId(plan, "reference");
     }
 
-    static String recordId(BmfLcdpPlan plan, String kind) {
+    public static String recordId(BmfLcdpPlan plan, String kind) {
         return stableId(kind + "/" + plan.settings.module() + "/" + plan.settings.code());
     }
 
@@ -1113,7 +1116,7 @@ final class BmfLcdpPublish {
         return String.format(Locale.ROOT, "LCDP%016X", id.getLeastSignificantBits());
     }
 
-    static String literal(BmfLcdpPlan plan, String value) {
+    public static String literal(BmfLcdpPlan plan, String value) {
         String quoted = "'" + value.replace("'", "''") + "'";
         if (plan.dialect == BmfDdlDialect.SQLSERVER) {
             return "N" + quoted;
@@ -1124,25 +1127,25 @@ final class BmfLcdpPublish {
         return quoted;
     }
 
-    static Path publish(Path module, Path frontend, BmfLcdpPlan plan, NCDataSourceVO source, boolean overwrite,
+    public static Path publish(Path module, Path frontend, BmfLcdpPlan plan, NCDataSourceVO source, boolean overwrite,
                         ProgressIndicator indicator) throws Exception {
         return publish(module, frontend, plan, source, overwrite, false, false, indicator);
     }
 
-    static Path publish(Path module, Path frontend, BmfLcdpPlan plan, NCDataSourceVO source, boolean overwrite,
+    public static Path publish(Path module, Path frontend, BmfLcdpPlan plan, NCDataSourceVO source, boolean overwrite,
                         boolean backup, boolean clearRegistration, ProgressIndicator indicator) throws Exception {
         return publish(module, frontend, plan, source, overwrite, backup, clearRegistration, indicator, null);
     }
 
     /** 所有产物（SQL 脚本、后端源码、前端源码、元数据）统一写入指定的本地输出目录。 */
-    static Path publishTo(Path output, BmfLcdpPlan plan, NCDataSourceVO source, boolean overwrite,
+    public static Path publishTo(Path output, BmfLcdpPlan plan, NCDataSourceVO source, boolean overwrite,
                           boolean backup, boolean clearRegistration, ProgressIndicator indicator, String backupSuffix)
             throws Exception {
         return publish(output, output, output, plan, source, overwrite, backup, clearRegistration, indicator,
                 backupSuffix);
     }
 
-    static Path publish(Path module, Path frontend, BmfLcdpPlan plan, NCDataSourceVO source, boolean overwrite,
+    public static Path publish(Path module, Path frontend, BmfLcdpPlan plan, NCDataSourceVO source, boolean overwrite,
                         boolean backup, boolean clearRegistration, ProgressIndicator indicator, String backupSuffix)
             throws Exception {
         return publish(module, frontend, null, plan, source, overwrite, backup, clearRegistration, indicator,
@@ -1166,7 +1169,7 @@ final class BmfLcdpPublish {
         String schemaSql = plan.ddl == null ? "" : plan.ddl.script();
         String registerSql = registrationSql(plan, statements);
         String deleteSql = deleteTargets.isEmpty() ? ""
-                : CodeTemplates.render("bmf/lcdp/sql/delete.sql", Map.of("targets", deleteTargets));
+                : BmfLcdpTemplates.sql(plan, "delete.sql", Map.of("targets", deleteTargets));
         boolean execute = source != null && (plan.ddl != null || !statements.isEmpty());
         Path script = null;
         List<String> created = new ArrayList<>();
@@ -1221,7 +1224,7 @@ final class BmfLcdpPublish {
                             for (Map<String, String> target : deleteTargets) {
                                 indicator.checkCanceled();
                                 indicator.setText2("清理 " + target.get("table"));
-                                statement.executeUpdate(CodeTemplates.render("bmf/lcdp/sql/delete-record.sql",
+                                statement.executeUpdate(BmfLcdpTemplates.sql(plan, "delete-record.sql",
                                         Map.of("target", target)).stripTrailing());
                             }
                         }
@@ -1439,7 +1442,7 @@ final class BmfLcdpPublish {
         }
     }
 
-    static Connection connect(NCDataSourceVO source) throws SQLException {
+    public static Connection connect(NCDataSourceVO source) throws SQLException {
         try {
             return DatabaseConnections.connect(source);
         } catch (ClassNotFoundException missingDriver) {
@@ -1455,7 +1458,7 @@ final class BmfLcdpPublish {
         BmfJavaOutput.write(frontend, frontendFiles, overwrite);
     }
 
-    static Path outputRoot(Path module, Path frontend, String name) {
+    public static Path outputRoot(Path module, Path frontend, String name) {
         return name.startsWith("hotwebs/") ? frontend : module;
     }
 
@@ -1477,11 +1480,11 @@ final class BmfLcdpPublish {
     /**
      * 脚本目录名（年_月_日_时_分_秒），预览与落盘共用同一格式。
      */
-    static String scriptStamp(LocalDateTime time) {
+    public static String scriptStamp(LocalDateTime time) {
         return STAMP.format(time);
     }
 
-    static Path newDirectory(Path root) throws IOException {
+    public static Path newDirectory(Path root) throws IOException {
         Path script = root.resolve("script");
         if (Files.isSymbolicLink(script)) {
             throw new IOException("脚本目录是符号链接：" + script);

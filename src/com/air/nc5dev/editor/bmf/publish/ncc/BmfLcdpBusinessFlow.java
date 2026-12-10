@@ -5,21 +5,21 @@ import org.dom4j.Element;
 
 import static com.air.nc5dev.editor.bmf.canvas.BmfCanvasDocument.attr;
 
-final class BmfLcdpBusinessFlow {
+public final class BmfLcdpBusinessFlow {
     private static final String FLOW_INTERFACE = "2fd714f0-b6b0-4aeb-906e-ead92767ce32";
     private static final String BUSINESS_TYPE_ATTRIBUTE = "aa80f66e-f1e3-47cd-818c-e3218b7e207e";
     private static final String TRANSACTION_TYPE_ATTRIBUTE = "9d7601f0-4ed7-4dca-868d-1c2a976fe458";
     private static final String BUSINESS_TYPE_ENTITY = "7717f1a3-b777-454e-abb5-ef8705a0f0c2";
 
-    final String businessTypeField;
-    final String transactionTypeField;
+    public final String businessTypeField;
+    public final String transactionTypeField;
 
     private BmfLcdpBusinessFlow(String businessTypeField, String transactionTypeField) {
         this.businessTypeField = businessTypeField;
         this.transactionTypeField = transactionTypeField;
     }
 
-    static BmfLcdpBusinessFlow read(BmfCanvasDocument model, Element head, BmfLcdpPlan.Settings settings) {
+    public static BmfLcdpBusinessFlow read(BmfCanvasDocument model, Element head, BmfLcdpPlan.Settings settings) {
         if (settings.kind() != BmfLcdpPlan.Kind.DESKTOP || !settings.pc.approvalFlow || settings.billType().isBlank()) {
             throw new IllegalArgumentException("业务流需要启用审批流并设置单据类型编码");
         }

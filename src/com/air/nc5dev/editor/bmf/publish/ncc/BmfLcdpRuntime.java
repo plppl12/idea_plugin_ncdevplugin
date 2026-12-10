@@ -6,7 +6,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.zip.ZipFile;
 
-final class BmfLcdpRuntime {
+public final class BmfLcdpRuntime {
     private static final String BASE_ACTION = "nccloud/web/codeplatform/framework/action/base/BaseAction.class";
     private static final String BUSINESS_TYPE_FILTER =
             "nccloud/web/codeplatform/framework/action/base/sqlbuilder/BusitypeSqlBuilder.class";
@@ -14,7 +14,7 @@ final class BmfLcdpRuntime {
     private BmfLcdpRuntime() {
     }
 
-    static boolean usesLegacyActions(String home) throws IOException {
+    public static boolean usesLegacyActions(String home) throws IOException {
         if (home == null || home.isBlank()) {
             return false;
         }
@@ -26,7 +26,7 @@ final class BmfLcdpRuntime {
         return !containsWebClass(root, BASE_ACTION);
     }
 
-    static boolean supportsBusinessTypeFilter(String home) throws IOException {
+    public static boolean supportsBusinessTypeFilter(String home) throws IOException {
         if (home == null || home.isBlank()) {
             return true;
         }

@@ -11,7 +11,7 @@ import com.air.nc5dev.editor.bmf.publish.ncc.BmfLcdpDialog;
 import com.air.nc5dev.editor.bmf.publish.ncc.BmfLcdpPlan;
 import com.air.nc5dev.editor.bmf.publish.metadata.BmfDatabaseOperationDialog;
 import com.air.nc5dev.editor.bmf.publish.metadata.BmfOfficialOperations;
-import com.air.nc5dev.editor.bmf.publish.nc6.BmfSwingPublishDialog;
+import com.air.nc5dev.editor.bmf.publish.generate_nc6.BmfSwingPublishDialog;
 import com.air.nc5dev.editor.bmf.reference.BmfRefInfoCatalog;
 import com.air.nc5dev.editor.bmf.reference.BmfReferenceNavigation;
 import com.air.nc5dev.editor.bmf.validation.BmfMetadataLint;

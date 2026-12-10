@@ -1,5 +1,7 @@
 package com.air.nc5dev.editor.bmf.publish.ncc;
 
+import com.air.nc5dev.editor.bmf.publish.generate_ncc_pc.BmfLcdpFeatures;
+
 import com.air.nc5dev.editor.bmf.canvas.BmfCanvasDocument;
 import com.air.nc5dev.editor.bmf.ddl.BmfDdlDialect;
 import com.air.nc5dev.editor.bmf.ddl.BmfDdlPlan;
@@ -18,8 +20,8 @@ import static com.air.nc5dev.editor.bmf.canvas.BmfCanvasDocument.attr;
  * Builds an offline generation plan from the editor snapshot.
  */
 public final class BmfLcdpPlan {
-    static final String HISTORY_FORMAT = "1";
-    static final int CODE_SEQUENCE_DIGITS = 8;
+    public static final String HISTORY_FORMAT = "1";
+    public static final int CODE_SEQUENCE_DIGITS = 8;
 
     @Getter
     public enum Kind {
@@ -43,7 +45,7 @@ public final class BmfLcdpPlan {
 
     }
 
-    enum Layout {
+    public enum Layout {
         GRID("单表"), MASTER_DETAIL("主从表"), TREE_GRID("树表"), TREE_CARD("树卡");
 
         private final String title;
@@ -58,7 +60,7 @@ public final class BmfLcdpPlan {
         }
     }
 
-    enum FunctionType {
+    public enum FunctionType {
         BUSINESS("业务类应用"), MANAGEMENT("管理类应用"), SYSTEM("系统类应用"), COMBINED("管理及业务类应用");
 
         private final String label;
@@ -78,19 +80,19 @@ public final class BmfLcdpPlan {
      * 拉单来源单据类型（pluFetch.srcTypeList）、管控范围管理模式（pluControlScope.selectMode）、
      * 内嵌移动应用的分类/编码/名称（mobile）。
      */
-    static final class Features {
+    public static final class Features {
         static final Features DEFAULT = new Features(false, false, false, false, false, false, "", "", "", "", "");
-        final boolean fetchBill;
-        final boolean outExchange;
-        final boolean controlScope;
-        final boolean sharedWorkflow;
-        final boolean mobileEmbed;
-        final boolean fiPlatform;
-        final String fetchSources;
-        final String controlMode;
-        final String mobileClass;
-        final String mobileCode;
-        final String mobileName;
+        public final boolean fetchBill;
+        public final boolean outExchange;
+        public final boolean controlScope;
+        public final boolean sharedWorkflow;
+        public final boolean mobileEmbed;
+        public final boolean fiPlatform;
+        public final String fetchSources;
+        public final String controlMode;
+        public final String mobileClass;
+        public final String mobileCode;
+        public final String mobileName;
 
         Features(boolean fetchBill, boolean outExchange, boolean controlScope, boolean sharedWorkflow,
                  boolean mobileEmbed, boolean fiPlatform, String fetchSources, String controlMode,
@@ -119,7 +121,7 @@ public final class BmfLcdpPlan {
             this.mobileName = mobileName == null ? "" : mobileName.trim();
         }
 
-        boolean any() {
+        public boolean any() {
             return fetchBill || outExchange || controlScope || sharedWorkflow || mobileEmbed || fiPlatform;
         }
 
@@ -142,22 +144,22 @@ public final class BmfLcdpPlan {
         }
     }
 
-    static final class PcOptions {
-        final FunctionType functionType;
-        final String menuCode;
-        final String menuName;
-        final boolean attachments;
-        final boolean printing;
-        final boolean listDetails;
-        final boolean embeddedReports;
-        final boolean approvalFlow;
-        final Layout archiveReference;
-        final boolean archiveStatus;
-        final boolean codeRule;
-        final String userDefCategory;
-        final boolean openApi;
-        final boolean spreadsheet;
-        final boolean businessFlow;
+    public static final class PcOptions {
+        public final FunctionType functionType;
+        public final String menuCode;
+        public final String menuName;
+        public final boolean attachments;
+        public final boolean printing;
+        public final boolean listDetails;
+        public final boolean embeddedReports;
+        public final boolean approvalFlow;
+        public final Layout archiveReference;
+        public final boolean archiveStatus;
+        public final boolean codeRule;
+        public final String userDefCategory;
+        public final boolean openApi;
+        public final boolean spreadsheet;
+        public final boolean businessFlow;
 
         PcOptions(FunctionType functionType, String menuCode, String menuName) {
             this(functionType, menuCode, menuName, false, false);
@@ -268,7 +270,7 @@ public final class BmfLcdpPlan {
         }
     }
 
-    static final class Settings {
+    public static final class Settings {
         private final Kind kind;
         private final Layout layout;
         private final String module;
@@ -288,8 +290,8 @@ public final class BmfLcdpPlan {
         private final String orgType;
         private final String menuParent;
         private final String billType;
-        final PcOptions pc;
-        final Features features;
+        public final PcOptions pc;
+        public final Features features;
 
         Settings(Kind kind, Layout layout, String module, String code, String name, String javaPackage,
                  String codeField, String nameField, String parentField, boolean front, boolean java,
@@ -401,79 +403,79 @@ public final class BmfLcdpPlan {
             }
         }
 
-        Kind kind() {
+        public Kind kind() {
             return kind;
         }
 
-        Layout layout() {
+        public Layout layout() {
             return layout;
         }
 
-        String module() {
+        public String module() {
             return module;
         }
 
-        String code() {
+        public String code() {
             return code;
         }
 
-        String name() {
+        public String name() {
             return name;
         }
 
-        String javaPackage() {
+        public String javaPackage() {
             return javaPackage;
         }
 
-        String codeField() {
+        public String codeField() {
             return codeField;
         }
 
-        String nameField() {
+        public String nameField() {
             return nameField;
         }
 
-        String parentField() {
+        public String parentField() {
             return parentField;
         }
 
-        boolean front() {
+        public boolean front() {
             return front;
         }
 
-        boolean java() {
+        public boolean java() {
             return java;
         }
 
-        boolean vo() {
+        public boolean vo() {
             return vo;
         }
 
-        boolean metadata() {
+        public boolean metadata() {
             return metadata;
         }
 
-        boolean ddl() {
+        public boolean ddl() {
             return ddl;
         }
 
-        String moduleCode() {
+        public String moduleCode() {
             return moduleCode;
         }
 
-        String appCategory() {
+        public String appCategory() {
             return appCategory;
         }
 
-        String orgType() {
+        public String orgType() {
             return orgType;
         }
 
-        String menuParent() {
+        public String menuParent() {
             return menuParent;
         }
 
-        String billType() {
+        public String billType() {
             return billType;
         }
 
@@ -515,20 +517,20 @@ public final class BmfLcdpPlan {
 
 
         /** DESKTOP 与 MOBILE 都会写 sm_appregister，且 appclass 写回的是分类 code。 */
-        boolean registerApp() {
+        public boolean registerApp() {
             return (kind == Kind.DESKTOP || kind == Kind.MOBILE) && front && !appCategory.isBlank();
         }
     }
 
-    static final class Entity {
+    public static final class Entity {
         private final String area;
         private final String table;
         private final String primaryKey;
         private final String voClass;
         private final Map<String, String> columns;
-        final String id;
-        final String label;
-        final List<PageField> pageFields;
+        public final String id;
+        public final String label;
+        public final List<PageField> pageFields;
 
         Entity(String area, String table, String primaryKey, String voClass, Map<String, String> columns,
                String id, String label, List<PageField> pageFields) {
@@ -542,27 +544,27 @@ public final class BmfLcdpPlan {
             this.pageFields = List.copyOf(pageFields);
         }
 
-        String area() {
+        public String area() {
             return area;
         }
 
-        String table() {
+        public String table() {
             return table;
         }
 
-        String primaryKey() {
+        public String primaryKey() {
             return primaryKey;
         }
 
-        String voClass() {
+        public String voClass() {
             return voClass;
         }
 
-        Map<String, String> columns() {
+        public Map<String, String> columns() {
             return columns;
         }
 
-        String column(String field) {
+        public String column(String field) {
             String actual = columns.get(field);
             if (actual == null) {
                 throw new IllegalArgumentException("元数据中没有可使用的字段：" + field);
@@ -570,24 +572,24 @@ public final class BmfLcdpPlan {
             return identifier(actual);
         }
 
-        boolean hasField(String field) {
+        public boolean hasField(String field) {
             return columns.containsKey(field);
         }
 
-        String keyAttribute() {
+        public String keyAttribute() {
             return columns.entrySet().stream().filter(entry -> entry.getValue().equals(primaryKey))
                     .map(Map.Entry::getKey).findFirst()
                     .orElseThrow(() -> new IllegalArgumentException("请设置实体主键属性：" + area));
         }
     }
 
-    static final class PageField {
-        final String id;
-        final String code;
-        final String label;
-        final String dataType;
-        final int length;
-        final boolean primary;
+    public static final class PageField {
+        public final String id;
+        public final String code;
+        public final String label;
+        public final String dataType;
+        public final int length;
+        public final boolean primary;
 
         PageField(Element field, boolean primary) {
             id = attr(field, "id");
@@ -601,20 +603,20 @@ public final class BmfLcdpPlan {
         }
     }
 
-    final Settings settings;
-    final String component;
-    final String componentName;
-    final BmfDdlDialect dialect;
-    final LocalDateTime generatedAt = LocalDateTime.now();
-    final Entity head;
-    final List<Entity> bodies;
-    final String aggregateClass;
-    final boolean legacyRuntime;
-    final BmfLcdpBusinessFlow businessFlow;
-    BmfLcdpPlan archiveReference;
-    final Map<String, String> files = new LinkedHashMap<>();
-    final Map<String, String> extensions = new LinkedHashMap<>();
-    BmfDdlPlan ddl;
+    public final Settings settings;
+    public final String component;
+    public final String componentName;
+    public final BmfDdlDialect dialect;
+    public final LocalDateTime generatedAt = LocalDateTime.now();
+    public final Entity head;
+    public final List<Entity> bodies;
+    public final String aggregateClass;
+    public final boolean legacyRuntime;
+    public final BmfLcdpBusinessFlow businessFlow;
+    public BmfLcdpPlan archiveReference;
+    public final Map<String, String> files = new LinkedHashMap<>();
+    public final Map<String, String> extensions = new LinkedHashMap<>();
+    public BmfDdlPlan ddl;
 
     private BmfLcdpPlan(Settings settings, String component, String componentName, BmfDdlDialect dialect,
                         Entity head, List<Entity> bodies, String aggregateClass, boolean legacyRuntime,
@@ -630,11 +632,11 @@ public final class BmfLcdpPlan {
         this.businessFlow = businessFlow;
     }
 
-    static BmfLcdpPlan prepare(String snapshot, Settings settings, BmfDdlDialect dialect) throws Exception {
+    public static BmfLcdpPlan prepare(String snapshot, Settings settings, BmfDdlDialect dialect) throws Exception {
         return prepare(snapshot, settings, dialect, false);
     }
 
-    static BmfLcdpPlan prepare(String snapshot, Settings settings, BmfDdlDialect dialect, boolean legacyRuntime)
+    public static BmfLcdpPlan prepare(String snapshot, Settings settings, BmfDdlDialect dialect, boolean legacyRuntime)
             throws Exception {
         BmfCanvasDocument model = BmfCanvasDocument.read(snapshot);
         Element root = model.mainEntity();
@@ -740,7 +742,7 @@ public final class BmfLcdpPlan {
                 attr(node, "id"), BmfCanvasDocument.label(node), pageFields);
     }
 
-    static String identifier(String name) {
+    public static String identifier(String name) {
         if (!name.matches("[A-Za-z][A-Za-z0-9_]*")) {
             throw new IllegalArgumentException("无效或缺失的物理表名或字段名：" + name);
         }

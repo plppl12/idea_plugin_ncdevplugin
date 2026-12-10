@@ -1,5 +1,11 @@
 package com.air.nc5dev.editor.bmf.publish.ncc;
 
+import com.air.nc5dev.editor.bmf.publish.generate_ncc_mobile.BmfLcdpMobileFullSources;
+import com.air.nc5dev.editor.bmf.publish.generate_ncc_pc.BmfLcdpBillActions;
+import com.air.nc5dev.editor.bmf.publish.generate_ncc_pc.BmfLcdpDesktopStdSources;
+import com.air.nc5dev.editor.bmf.publish.generate_ncc_pc.BmfLcdpPcPages;
+import com.air.nc5dev.editor.bmf.publish.generate_ncc_ref.BmfLcdpReferenceExtras;
+
 import com.alibaba.fastjson.JSON;
 
 import java.util.Map;
@@ -7,11 +13,11 @@ import java.util.Map;
 import javax.lang.model.SourceVersion;
 import java.util.stream.Collectors;
 
-final class BmfLcdpSources {
+public final class BmfLcdpSources {
     private BmfLcdpSources() {
     }
 
-    static void bill(BmfLcdpPlan plan) {
+    public static void bill(BmfLcdpPlan plan) {
         var settings = plan.settings;
         boolean list = settings.layout() == BmfLcdpPlan.Layout.GRID || settings.layout() == BmfLcdpPlan.Layout.TREE_GRID;
         if (settings.kind() == BmfLcdpPlan.Kind.DESKTOP) {
@@ -29,14 +35,14 @@ final class BmfLcdpSources {
             // 这里不能再写同路径，否则旧的 mobilePage 会覆盖官方结构的 card/index.js。
             String root = frontRoot(plan);
             plan.files.put(root + "afterEdit.js", afterEdit(plan));
-            plan.extensions.put(root + "afterEditRules.js", localRules());
+            plan.extensions.put(root + "afterEditRules.js", localRules(plan));
         }
         if (!settings.billType().isBlank()) {
             BmfLcdpBillActions.generate(plan);
         }
         if (settings.java()) {
             if (plan.legacyRuntime && (settings.kind() == BmfLcdpPlan.Kind.DESKTOP || !settings.billType().isBlank())) {
-                javaFile(plan, "LegacyPageAction", BmfLcdpTemplates.render("LegacyPageAction.java"), false);
+                javaFile(plan, "LegacyPageAction", BmfLcdpTemplates.render(BmfLcdpTemplates.folder(plan), "LegacyPageAction.java"), false);
             }
             String dto = eventDto(plan);
             String dtoName = dto.substring(dto.lastIndexOf('.') + 1);
@@ -48,8 +54,8 @@ final class BmfLcdpSources {
                     action(plan, "BodyAfterEditAction");
                 }
             }
-            javaFile(plan, "AfterEditSupport", BmfLcdpTemplates.render("AfterEditSupport.java", Map.of("dtoClass", dto, "dtoName", dtoName)), false);
-            javaFile(plan, "AfterEditRules", BmfLcdpTemplates.render("AfterEditRules.java", Map.of("dtoClass", dto, "dtoName", dtoName)), true);
+            javaFile(plan, "AfterEditSupport", BmfLcdpTemplates.render(BmfLcdpTemplates.folder(plan), "AfterEditSupport.java", Map.of("dtoClass", dto, "dtoName", dtoName)), false);
+            javaFile(plan, "AfterEditRules", BmfLcdpTemplates.render(BmfLcdpTemplates.folder(plan), "AfterEditRules.java", Map.of("dtoClass", dto, "dtoName", dtoName)), true);
         }
     }
 
@@ -63,35 +69,35 @@ final class BmfLcdpSources {
         String simple = vo.substring(separator + 1);
         String name = (simple.length() > 2 && simple.endsWith("VO")
                 ? simple.substring(0, simple.length() - 2) : simple) + "EventDTO";
-        plan.files.put("src/public/" + pkg.replace('.', '/') + "/" + name + ".java", BmfLcdpTemplates.render("EventDTO.java", Map.of("packageName", pkg, "dtoName", name)));
+        plan.files.put("src/public/" + pkg.replace('.', '/') + "/" + name + ".java", BmfLcdpTemplates.render(BmfLcdpTemplates.folder(plan), "EventDTO.java", Map.of("packageName", pkg, "dtoName", name)));
         return pkg + "." + name;
     }
 
     private static String afterEdit(BmfLcdpPlan plan) {
-        return BmfLcdpTemplates.render("afterEdit.js", Map.of(
+        return BmfLcdpTemplates.render(BmfLcdpTemplates.folder(plan), "afterEdit.js", Map.of(
                 "pageCode", JSON.toJSONString(pageCode(plan)), "headArea", JSON.toJSONString(plan.head.area()),
                 "firstBody", JSON.toJSONString(plan.bodies.isEmpty() ? null : plan.bodies.get(0).area()),
                 "actionUrl", JSON.toJSONString("/nccloud/" + actionGroup(plan).replace('.', '/') + "/")));
     }
 
     private static String mobilePage(BmfLcdpPlan plan) {
-        return BmfLcdpTemplates.render("mobile.js", Map.of("headArea", JSON.toJSONString(plan.head.area()),
+        return BmfLcdpTemplates.render(BmfLcdpTemplates.folder(plan), "mobile.js", Map.of("headArea", JSON.toJSONString(plan.head.area()),
                 "bodyAreas", JSON.toJSONString(plan.bodies.stream().map(BmfLcdpPlan.Entity::area).collect(Collectors.toList())),
                 "actionUrl", JSON.toJSONString("/nccloud/" + actionGroup(plan).replace('.', '/') + "/"),
                 "pageCode", JSON.toJSONString(pageCode(plan))));
     }
 
-    private static String localRules() {
-        return BmfLcdpTemplates.render("afterEditRules.js");
+    private static String localRules(BmfLcdpPlan plan) {
+        return BmfLcdpTemplates.render(BmfLcdpTemplates.folder(plan), "afterEditRules.js");
     }
 
     private static void action(BmfLcdpPlan plan, String type) {
         String kind = type.substring(0, 4).toLowerCase(java.util.Locale.ROOT);
-        javaFile(plan, type, BmfLcdpTemplates.render("AfterEditAction.java", Map.of("actionClass", type, "editKind", kind)), false);
+        javaFile(plan, type, BmfLcdpTemplates.render(BmfLcdpTemplates.folder(plan), "AfterEditAction.java", Map.of("actionClass", type, "editKind", kind)), false);
         register(plan, type);
     }
 
-    static void reference(BmfLcdpPlan plan) {
+    public static void reference(BmfLcdpPlan plan) {
         var settings = plan.settings;
         boolean tree = settings.layout() == BmfLcdpPlan.Layout.TREE_CARD;
         boolean treeGrid = settings.layout() == BmfLcdpPlan.Layout.TREE_GRID;
@@ -124,7 +130,7 @@ final class BmfLcdpSources {
             String prefix = Character.toUpperCase(plan.head.area().charAt(0)) + plan.head.area().substring(1).toLowerCase(java.util.Locale.ROOT);
             String gridAction = treeGrid ? prefix + "TreeGridRefGridAction" : "GridRefAction";
             String treeAction = treeGrid ? prefix + "TreeGridRefTreeAction" : "TreeRefAction";
-            plan.files.put(frontRoot(plan) + "index.js", BmfLcdpTemplates.render("reference.js", Map.of(
+            plan.files.put(frontRoot(plan) + "index.js", BmfLcdpTemplates.render(BmfLcdpTemplates.folder(plan), "reference.js", Map.of(
                     "refType", refType, "grid", !tree, "tree", tree || treeGrid, "endpoint", endpoint,
                     "gridAction", gridAction, "treeAction", treeAction,
                     "codeColumn", JSON.toJSONString(code), "nameColumn", JSON.toJSONString(name))));
@@ -135,39 +141,39 @@ final class BmfLcdpSources {
                                   String parent) {
         String type = tree ? "TreeRefAction" : "GridRefAction";
         String meta = tree ? "TreeRefMeta" : "RefMeta";
-        javaFile(plan, type, BmfLcdpTemplates.render("RefAction.java", Map.of(
+        javaFile(plan, type, BmfLcdpTemplates.render(BmfLcdpTemplates.folder(plan), "RefAction.java", Map.of(
                 "metaClass", meta, "actionClass", type, "table", table, "primaryKey", pk, "codeColumn", code,
                 "nameColumn", name, "tree", tree, "parentColumn", parent)), false);
         register(plan, type);
     }
 
-    static void javaFile(BmfLcdpPlan plan, String type, String source, boolean extension) {
+    public static void javaFile(BmfLcdpPlan plan, String type, String source, boolean extension) {
         String pkg = plan.settings.javaPackage();
         var target = extension ? plan.extensions : plan.files;
         target.put("src/client/" + pkg.replace('.', '/') + "/" + type + ".java",
-                BmfLcdpTemplates.render("java-file.java", Map.of("packageName", pkg, "source", source)));
+                BmfLcdpTemplates.render(BmfLcdpTemplates.folder(plan), "java-file.java", Map.of("packageName", pkg, "source", source)));
     }
 
-    static void publicJavaFile(BmfLcdpPlan plan, String type, String source) {
+    public static void publicJavaFile(BmfLcdpPlan plan, String type, String source) {
         String pkg = plan.settings.javaPackage();
         plan.files.put("src/public/" + pkg.replace('.', '/') + "/" + type + ".java",
-                BmfLcdpTemplates.render("java-file.java", Map.of("packageName", pkg, "source", source)));
+                BmfLcdpTemplates.render(BmfLcdpTemplates.folder(plan), "java-file.java", Map.of("packageName", pkg, "source", source)));
     }
 
-    static void register(BmfLcdpPlan plan, String type) {
+    public static void register(BmfLcdpPlan plan, String type) {
         String group = actionGroup(plan);
         String prefix = "src/client/yyconfig/modules/" + plan.settings.module() + "/" + plan.settings.code();
         String name = group + "." + type;
-        plan.files.put(prefix + "/config/action/" + type + ".xml", BmfLcdpTemplates.render("action.xml", Map.of(
+        plan.files.put(prefix + "/config/action/" + type + ".xml", BmfLcdpTemplates.render(BmfLcdpTemplates.folder(plan), "action.xml", Map.of(
                 "actionName", name, "packageName", plan.settings.javaPackage(), "actionClass", type)));
-        plan.files.put(prefix + "/config/authorize/" + type + ".xml", BmfLcdpTemplates.render("authorize.xml", Map.of("appCode", plan.settings.code(), "actionName", name)));
+        plan.files.put(prefix + "/config/authorize/" + type + ".xml", BmfLcdpTemplates.render(BmfLcdpTemplates.folder(plan), "authorize.xml", Map.of("appCode", plan.settings.code(), "actionName", name)));
     }
 
-    static String pageCode(BmfLcdpPlan plan) {
+    public static String pageCode(BmfLcdpPlan plan) {
         return plan.settings.code() + "_main";
     }
 
-    static String frontRoot(BmfLcdpPlan plan) {
+    public static String frontRoot(BmfLcdpPlan plan) {
         var settings = plan.settings;
         String folder;
         switch (settings.kind()) {
@@ -187,7 +193,7 @@ final class BmfLcdpSources {
         return "hotwebs/src/" + module + "/" + plan.componentName + "/" + settings.code() + "/" + folder + "/";
     }
 
-    static String actionGroup(BmfLcdpPlan plan) {
+    public static String actionGroup(BmfLcdpPlan plan) {
         return plan.settings.module() + "." + plan.settings.code();
     }
 }

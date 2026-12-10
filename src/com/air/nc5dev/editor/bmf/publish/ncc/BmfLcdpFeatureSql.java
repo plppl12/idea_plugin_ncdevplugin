@@ -1,5 +1,7 @@
 package com.air.nc5dev.editor.bmf.publish.ncc;
 
+import com.air.nc5dev.editor.bmf.publish.generate_ncc_pc.BmfLcdpFeatures;
+
 import com.air.nc5dev.util.template.CodeTemplates;
 
 import java.util.ArrayList;
@@ -27,7 +29,7 @@ import static com.air.nc5dev.editor.bmf.publish.ncc.BmfLcdpPublish.upsert;
  *   <li>WorkFlowPlugin → 共享财务与审批流预置表</li>
  * </ul>
  */
-final class BmfLcdpFeatureSql {
+public final class BmfLcdpFeatureSql {
     /** 官方 RuleTypeEnum：ASSIGN=1、MOVE=2、FORMULA=3。 */
     private static final String RULE_ASSIGN = "1";
     private static final String RULE_MOVE = "2";
@@ -40,7 +42,7 @@ final class BmfLcdpFeatureSql {
     private BmfLcdpFeatureSql() {
     }
 
-    static List<BmfLcdpPublish.Registration> registrations(BmfLcdpPlan plan) {
+    public static List<BmfLcdpPublish.Registration> registrations(BmfLcdpPlan plan) {
         List<BmfLcdpPublish.Registration> result = new ArrayList<>();
         var features = plan.settings.features;
         if (!features.any()) {
@@ -509,7 +511,7 @@ final class BmfLcdpFeatureSql {
         Map<String, String> values = new LinkedHashMap<>(fields);
         String columns = String.join(", ", values.keySet());
         String data = String.join(", ", values.values());
-        String sql = CodeTemplates.render("bmf/lcdp/sql/insert.sql",
+        String sql = BmfLcdpTemplates.render("generate_ncc_pc", "sql/insert.sql",
                 Map.of("table", table, "columns", columns, "values", data)).stripTrailing();
         result.add(new BmfLcdpPublish.Registration(table, null, List.of(sql)));
     }

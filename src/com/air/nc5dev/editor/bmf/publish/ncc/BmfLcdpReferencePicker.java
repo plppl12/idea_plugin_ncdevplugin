@@ -23,7 +23,7 @@ import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.util.List;
 
-final class BmfLcdpReferencePicker extends DialogWrapper {
+public final class BmfLcdpReferencePicker extends DialogWrapper {
     private static final String[] COLUMNS = {"编码", "名称", "位置", "实体"};
     private final Project project;
     private final NCDataSourceVO source;
@@ -199,7 +199,7 @@ final class BmfLcdpReferencePicker extends DialogWrapper {
         status.setText(visible.isEmpty() ? "没有匹配记录" : visible.size() + " 条记录");
     }
 
-    static final class Field extends JPanel {
+    public static final class Field extends JPanel {
         private final TextFieldWithBrowseButton input = new TextFieldWithBrowseButton();
         private final JButton clear = new JButton("清空");
         private String value = "";
@@ -239,6 +239,12 @@ final class BmfLcdpReferencePicker extends DialogWrapper {
         void setReferenceEnabled(boolean enabled) {
             input.setEnabled(enabled);
             clear.setEnabled(enabled && !value.isBlank());
+        }
+
+        /** 参照字段由外层面板承接悬浮提示，内部文本框同步设置，避免被自身提示覆盖。 */
+        void setReferenceTooltip(String tip) {
+            input.setToolTipText(tip);
+            setToolTipText(tip);
         }
     }
 }

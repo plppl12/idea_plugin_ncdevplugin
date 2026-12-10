@@ -12,13 +12,13 @@ import java.util.*;
 import java.util.stream.Collectors;
 
 @Getter
-class BmfLcdpReferences {
+public class BmfLcdpReferences {
     enum Kind {APP_CATEGORY, MOBILE_APP_CATEGORY, PARENT_MENU, USER_DEF_CATEGORY, PUBLISHED_APP, ORG_TYPE}
 
     @Getter
     @Setter
     @Accessors(chain = true)
-    static class Choice {
+    public static class Choice {
         String key;
         String value;
         String code;
@@ -165,7 +165,7 @@ class BmfLcdpReferences {
     private BmfLcdpReferences() {
     }
 
-    static List<Choice> load(Connection connection, Kind kind, String component) throws SQLException {
+    public static List<Choice> load(Connection connection, Kind kind, String component) throws SQLException {
         List<Choice> choices = new ArrayList<>();
         try (var query = connection.prepareStatement(referenceSql(kind))) {
             query.setQueryTimeout(20);
@@ -194,7 +194,7 @@ class BmfLcdpReferences {
                 ? withPaths(choices, kind) : choices;
     }
 
-    static List<Choice> search(List<Choice> choices, String text) {
+    public static List<Choice> search(List<Choice> choices, String text) {
         var query = new NcSearchQuery(text);
         return choices.stream().map(choice -> Map.entry(choice,
                         // 每个字段同时传原始值与拼音扩展值：原始值保留中文精确匹配的原有打分，
