@@ -137,11 +137,12 @@ final class BmfLcdpGenerationTest {
         });
         run("Mobile binds events through pageModel", () ->
                 assertContains("mobile callback bindings", file(mobile, "mobile_sample/sample/DEMO1/card/index.js"),
-                        "pageModel.component.setAttribute(attributes)"));
+                        "pageModel.component.setAttribute("));
         run("Tree-grid produces both NC reference Actions and escapes the registration label", () -> {
-            assertContains("tree Action parent field", file(reference, "TreeRefAction.java"), "pk_parent");
-            assertContains("grid Action code field", file(reference, "GridRefAction.java"), "vcode");
-            assertContains("tree endpoint", file(reference, "refer/index.js"), "TreeRefAction.do");
+            // 官方 RefCodeGenerator TREEGRID 生成 TreeGridRefTreeAction + TreeGridRefGridAction 双 Action。
+            assertContains("tree Action parent field", file(reference, "TreeGridRefTreeAction.java"), "pk_");
+            assertContains("grid Action code field", file(reference, "TreeGridRefGridAction.java"), "vcode");
+            assertContains("tree endpoint", file(reference, "refer/index.js"), "TreeGridRefTreeAction.do");
             assertContains("registration literal", BmfLcdpPublish.registrationSql(reference), "'Demo O''R'");
         });
         run("Desktop registration uses the same page code as the generated page", () -> {

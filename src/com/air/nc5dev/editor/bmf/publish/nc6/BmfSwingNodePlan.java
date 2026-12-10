@@ -265,6 +265,9 @@ public final class BmfSwingNodePlan {
         }
         rows.add(templateBase(prefix, request, queryId, "qt", 1, now));
         addOptionalRegistrations(rows, request, main, primaryKey, componentId, prefix, now);
+        // 官方「多语资源设置」注册：功能/菜单名按语种写 sm_res_register + sm_res_item。
+        // 必须在 register.sql / delete.sql 由 rows 生成之前并入，才能进入发布与清理脚本。
+        rows.addAll(BmfSwingI18nWriter.i18nRows(request));
 
         Map<String, String> files = BmfSwingNodeSources.generate(model, entities, request, billId, queryId, editSources);
         String script = CodeTemplates.render("bmf/swing/sql/publish.sql", Map.of("statements",

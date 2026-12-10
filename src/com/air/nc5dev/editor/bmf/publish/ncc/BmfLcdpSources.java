@@ -16,15 +16,19 @@ final class BmfLcdpSources {
         boolean list = settings.layout() == BmfLcdpPlan.Layout.GRID || settings.layout() == BmfLcdpPlan.Layout.TREE_GRID;
         if (settings.kind() == BmfLcdpPlan.Kind.DESKTOP) {
             BmfLcdpPcPages.generate(plan);
+            // 官方 codefactory/common 标准类骨架与前端多语 lang.json，1:1 对齐官方模板清单。
+            BmfLcdpDesktopStdSources.generate(plan);
         }
-        if (settings.front()) {
+        if (settings.kind() == BmfLcdpPlan.Kind.MOBILE) {
+            // 官方 mobile 结构：list+card UI 片段、客户端标准 Action、CoreService 系列。
+            BmfLcdpMobileFullSources.generate(plan);
+        }
+        boolean mobileKind = settings.kind() == BmfLcdpPlan.Kind.MOBILE;
+        if (settings.front() && !mobileKind) {
+            // 移动端 UI 片段（含 card/index.js）已由 BmfLcdpMobileFullSources.generate 生成，
+            // 这里不能再写同路径，否则旧的 mobilePage 会覆盖官方结构的 card/index.js。
             String root = frontRoot(plan);
-            boolean mobile = settings.kind() == BmfLcdpPlan.Kind.MOBILE;
-            if (mobile) {
-                plan.files.put(root + "index.js", mobilePage(plan));
-            } else {
-                plan.files.put(root + "afterEdit.js", afterEdit(plan));
-            }
+            plan.files.put(root + "afterEdit.js", afterEdit(plan));
             plan.extensions.put(root + "afterEditRules.js", localRules());
         }
         if (!settings.billType().isBlank()) {
@@ -97,18 +101,32 @@ final class BmfLcdpSources {
         String table = BmfLcdpPlan.identifier(plan.head.table());
         String parent = tree || treeGrid ? plan.head.column(settings.parentField()) : "";
         if (settings.java()) {
-            if (tree || treeGrid) {
+            if (treeGrid) {
+                // 官方 TREEGRID 生成左树+右表两个独立 Action（TreeGridRefTreeAction / TreeGridRefGridAction），
+                // 由 BmfLcdpReferenceExtras 按官方 RefCodeGenerator.generateActionCode() 生成；
+                // 跳过旧的 TreeRefAction/GridRefAction，避免类名与官方不符且重复注册。
+                BmfLcdpReferenceExtras.generateTreeGridActions(plan);
+            } else if (tree) {
                 refAction(plan, true, table, pk, code, name, parent);
-            }
-            if (!tree) {
+            } else {
                 refAction(plan, false, table, pk, code, name, parent);
             }
         }
+        // 官方 RefCodeGenerator 固定产出：参照多语 JSON + 独立 bd_refinfo SQL 脚本。
+        BmfLcdpReferenceExtras.generateLang(plan);
+        plan.files.put(BmfLcdpReferenceExtras.standaloneSqlPath(plan),
+                BmfLcdpReferenceExtras.standaloneSql(plan));
         if (settings.front()) {
             String endpoint = "/nccloud/" + actionGroup(plan).replace('.', '/') + "/";
             String refType = tree ? "tree" : (treeGrid ? "gridTree" : "grid");
+            // 树表型对齐官方 TreeGridRef.ftl：前端 URL 指向 TreeGridRefTreeAction / TreeGridRefGridAction，
+            // 与后端 BmfLcdpReferenceExtras.generateTreeGridActions 生成的双 Action 一致。
+            String prefix = Character.toUpperCase(plan.head.area().charAt(0)) + plan.head.area().substring(1).toLowerCase(java.util.Locale.ROOT);
+            String gridAction = treeGrid ? prefix + "TreeGridRefGridAction" : "GridRefAction";
+            String treeAction = treeGrid ? prefix + "TreeGridRefTreeAction" : "TreeRefAction";
             plan.files.put(frontRoot(plan) + "index.js", BmfLcdpTemplates.render("reference.js", Map.of(
                     "refType", refType, "grid", !tree, "tree", tree || treeGrid, "endpoint", endpoint,
+                    "gridAction", gridAction, "treeAction", treeAction,
                     "codeColumn", JSON.toJSONString(code), "nameColumn", JSON.toJSONString(name))));
         }
     }

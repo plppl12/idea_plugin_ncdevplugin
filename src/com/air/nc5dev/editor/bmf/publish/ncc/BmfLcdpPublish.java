@@ -562,6 +562,123 @@ final class BmfLcdpPublish {
                 .collect(java.util.stream.Collectors.toList());
     }
 
+    /**
+     * 构造回写历史表用（cfy_history.history_data / cfy_mobile_history.config_data）的表单快照 JSON。
+     * 结构与官方 getAllFormData / applyOfficialConfig 兼容：参照字段用 {value,display,refpk,refcode,refname}
+     * 对象，普通字段直接取文本；这样插件写出的历史记录可被自身「载入官方配置」原样读回。
+     */
+    private static String historyConfigJson(BmfLcdpPlan plan) {
+        var settings = plan.settings;
+        com.alibaba.fastjson.JSONObject root = new com.alibaba.fastjson.JSONObject(true);
+        com.alibaba.fastjson.JSONObject base = new com.alibaba.fastjson.JSONObject(true);
+        base.put("appcode", settings.code());
+        base.put("appname", settings.name());
+        base.put("appclass", referenceValue(settings.appCategory()));
+        base.put("orgtypecode", referenceValue(settings.orgType()));
+        base.put("funtype", settings.pc.functionType.ordinal());
+        base.put("pmenucode", referenceValue(settings.menuParent()));
+        base.put("menucode", settings.pc.menuCode);
+        base.put("menuname", settings.pc.menuName);
+        root.put("base_config", base);
+
+        com.alibaba.fastjson.JSONObject page = new com.alibaba.fastjson.JSONObject(true);
+        page.put("page_type", pageTypeCode(settings.layout()));
+        root.put("page_config", page);
+
+        com.alibaba.fastjson.JSONObject extend = new com.alibaba.fastjson.JSONObject(true);
+        extend.put("code", pageTypeCode(settings.layout()));
+        com.alibaba.fastjson.JSONObject extendParam = new com.alibaba.fastjson.JSONObject(true);
+        extendParam.put("billtypecode", settings.billType());
+        extend.put("param", extendParam);
+        root.put("extend", extend);
+
+        if (!settings.billType().isBlank()) {
+            com.alibaba.fastjson.JSONObject plugin = new com.alibaba.fastjson.JSONObject(true);
+            com.alibaba.fastjson.JSONArray params = new com.alibaba.fastjson.JSONArray();
+            for (String pluginCode : new String[]{"pluAppr", "pluBusi"}) {
+                com.alibaba.fastjson.JSONObject item = new com.alibaba.fastjson.JSONObject(true);
+                item.put("plugincode", pluginCode);
+                com.alibaba.fastjson.JSONObject param = new com.alibaba.fastjson.JSONObject(true);
+                param.put("billtypecode", settings.billType());
+                item.put("param", param);
+                params.add(item);
+            }
+            plugin.put("pluginparam", params);
+            root.put("plugin", plugin);
+        }
+        return root.toJSONString();
+    }
+
+    /**
+     * 参照历史 download_config：官方 RefGeneratorCodeServiceImpl.saveDownloadHistory 结构
+     * pk_config → {generateCode, generateScript}。插件无独立 pk_config，用参照编码作 key。
+     */
+    private static String referenceDownloadConfig(BmfLcdpPlan plan) {
+        com.alibaba.fastjson.JSONObject config = new com.alibaba.fastjson.JSONObject(true);
+        com.alibaba.fastjson.JSONObject flags = new com.alibaba.fastjson.JSONObject(true);
+        flags.put("generateCode", true);
+        flags.put("generateScript", true);
+        config.put(plan.settings.code(), flags);
+        return config.toJSONString();
+    }
+
+    /**
+     * 参照历史 download_result：官方 RefDownloadResultVO 结构，按 CodeFileTypeEnum 分类产物路径。
+     * 从 plan.files 的相对路径后缀推断 JS/JSON/JAVA/XML，写入 indexJs/frontLang/actions/authXmls。
+     */
+    private static String referenceDownloadResult(BmfLcdpPlan plan) {
+        com.alibaba.fastjson.JSONObject result = new com.alibaba.fastjson.JSONObject(true);
+        com.alibaba.fastjson.JSONObject paths = new com.alibaba.fastjson.JSONObject(true);
+        com.alibaba.fastjson.JSONArray actions = new com.alibaba.fastjson.JSONArray();
+        com.alibaba.fastjson.JSONArray authXmls = new com.alibaba.fastjson.JSONArray();
+        for (String path : plan.files.keySet()) {
+            if (path.endsWith(".js") && !paths.containsKey("indexJs")) {
+                paths.put("indexJs", path);
+            } else if (path.endsWith(".json") && !paths.containsKey("frontLang")) {
+                paths.put("frontLang", path);
+            } else if (path.endsWith(".java")) {
+                actions.add(path);
+            } else if (path.endsWith("_action.xml") || path.endsWith("_authorize.xml")
+                    || path.endsWith("/action.xml") || path.endsWith("/authorize.xml")) {
+                authXmls.add(path);
+            }
+        }
+        paths.put("actions", actions);
+        paths.put("authXmls", authXmls);
+        result.put(plan.settings.code(), paths);
+        return result.toJSONString();
+    }
+
+    /** 构造官方参照字段对象（取 value），空值回退为普通字符串，兼容手工输入编码的场景。 */
+    private static Object referenceValue(String code) {
+        if (code == null || code.isBlank()) {
+            return "";
+        }
+        com.alibaba.fastjson.JSONObject ref = new com.alibaba.fastjson.JSONObject(true);
+        ref.put("value", code);
+        ref.put("display", code);
+        ref.put("refpk", code);
+        ref.put("refcode", code);
+        ref.put("refname", code);
+        return ref;
+    }
+
+    /** Layout 编码对齐官方 extend.code：uiMasterSlave / uiSingleGrid / uiTreeGrid / uiTreeCard。 */
+    private static String pageTypeCode(BmfLcdpPlan.Layout layout) {
+        switch (layout) {
+            case MASTER_DETAIL:
+                return "uiMasterSlave";
+            case GRID:
+                return "uiSingleGrid";
+            case TREE_GRID:
+                return "uiTreeGrid";
+            case TREE_CARD:
+                return "uiTreeCard";
+            default:
+                return "uiSingleGrid";
+        }
+    }
+
     static String deletionSql(BmfLcdpPlan plan) {
         List<Map<String, String>> targets = deletionTargets(registrations(plan));
         return targets.isEmpty() ? "" : CodeTemplates.render("bmf/lcdp/sql/delete.sql", Map.of("targets", targets));
@@ -1130,6 +1247,30 @@ final class BmfLcdpPublish {
                         }
                         throw error;
                     }
+                }
+                // 回写官方历史表（cfy_history / cfy_mobile_history / cfy_ref_history）：
+                // 官方每次下载/发布都会记录表单快照与产物路径，插件原先只读不写。
+                // 这是辅助功能，失败只记日志、不阻断已经成功的主发布事务。
+                try {
+                    stage = "回写历史记录";
+                    indicator.setText(stage);
+                    String snapshot = historyConfigJson(plan);
+                    String downloadConfig = referenceDownloadConfig(plan);
+                    String downloadResult = referenceDownloadResult(plan);
+                    List<String> history = BmfLcdpHistoryWriter.writebackStatements(plan, snapshot,
+                            downloadConfig, downloadResult);
+                    if (!history.isEmpty()) {
+                        try (var historyStatement = connection.createStatement()) {
+                            historyStatement.setQueryTimeout(60);
+                            for (String sql : history) {
+                                indicator.checkCanceled();
+                                historyStatement.executeUpdate(sql);
+                            }
+                        }
+                        connection.commit();
+                    }
+                } catch (Exception historyError) {
+                    LogUtil.info("回写官方历史记录失败（不影响发布结果）：" + historyError);
                 }
                 stage = "保存发布结果";
                 indicator.setText(stage);
