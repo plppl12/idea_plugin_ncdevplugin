@@ -36,6 +36,7 @@ public final class BmfLcdpDesktopStdSources {
         String headClass = plan.head.voClass();
         String cardClass = plan.aggregateClass.isBlank() ? headClass : plan.aggregateClass;
         model.put("packageName", plan.settings.javaPackage());
+        model.put("implPackage", BmfLcdpSources.serviceImplPackage(plan));
         model.put("appCode", plan.settings.code());
         model.put("appName", plan.settings.name());
         model.put("module", plan.settings.module());
@@ -66,7 +67,7 @@ public final class BmfLcdpDesktopStdSources {
         String pkgPath = plan.settings.javaPackage().replace('.', '/');
         String clientRoot = "src/client/" + pkgPath + "/";
         String publicRoot = "src/public/" + pkgPath + "/";
-        String privateRoot = "src/private/" + pkgPath + "/";
+        String privateRoot = "src/private/" + BmfLcdpSources.serviceImplPackage(plan).replace('.', '/') + "/";
 
         // 公共接口与服务端实现（接口与实现同包，便于骨架间直接引用）。
         put(plan, publicRoot + model.get("coreServiceInterface") + ".java", "std-ICoreService.java", model);

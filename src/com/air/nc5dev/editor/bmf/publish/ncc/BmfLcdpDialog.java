@@ -1556,10 +1556,10 @@ public final class BmfLcdpDialog extends DialogWrapper {
             logDialog.showLog();
             logDialog.stepDone("校验发布参数与数据源");
             // 预览内容直接写进日志窗口，按文件 / 建库注册 SQL / 删除 SQL 分三个页签，不再弹第二个确认框。
-            Map<String, String> sql = previewSql(plan);
+            Map.Entry<Map<String, String>, Map<String, String>> sql = previewSql(plan);
             logDialog.addFileBrowserTab("文件", previewFiles(plan, outputDir), outputDir);
-            logDialog.addFileBrowserTab("建库 / 注册 SQL", sql.first, outputDir);
-            logDialog.addFileBrowserTab("删除 SQL", sql.second, outputDir);
+            logDialog.addFileBrowserTab("建库 / 注册 SQL", sql.getKey(), outputDir);
+            logDialog.addFileBrowserTab("删除 SQL", sql.getValue(), outputDir);
             logDialog.stepDone("生成文件与脚本预览");
             logDialog.append("预览已生成 · 文件与 SQL 见本窗口对应页签");
             if (!file.isValid() || !snapshot.equals(snapshotSupplier.get())) {

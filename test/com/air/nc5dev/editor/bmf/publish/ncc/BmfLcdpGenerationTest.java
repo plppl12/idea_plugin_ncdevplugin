@@ -49,6 +49,31 @@ final class BmfLcdpGenerationTest {
                 BmfDdlDialect.ORACLE);
         var reference = BmfLcdpPlan.prepare(MODEL, settings(BmfLcdpPlan.Kind.REFERENCE, BmfLcdpPlan.Layout.TREE_GRID),
                 BmfDdlDialect.ORACLE);
+        run("UPM 注册带主实体前缀的服务接口", () -> {
+            String upm = file(pc, "META-INF/sample_header.upm");
+            assertContains("接口写入 UPM", upm,
+                    "<interface>nccloud.web.sample.demo.IHeaderCoreService</interface>");
+            assertContains("实现类写入 UPM", upm,
+                    "<implementation>nc.impl.sample.sample.header.HeaderCoreServiceImpl</implementation>");
+            assertContains("接口类带主实体前缀", file(pc, "IHeaderCoreService.java"),
+                    "public interface IHeaderCoreService");
+            assertContains("实现类带主实体前缀", file(pc, "HeaderCoreServiceImpl.java"),
+                    "public class HeaderCoreServiceImpl");
+            assertTrue("ImportService 带主实体前缀", pc.files.containsKey(
+                    "src/private/nc/impl/sample/sample/header/HeaderImportService.java"));
+            assertTrue("TranslatorService 带主实体前缀", pc.files.containsKey(
+                    "src/private/nc/impl/sample/sample/header/HeaderTranslatorService.java"));
+            assertTrue("ExportService 带主实体前缀", pc.files.containsKey(
+                    "src/private/nc/impl/sample/sample/header/HeaderExportService.java"));
+        });
+        run("NCC 主键使用官方 20 位 OID 格式", () -> {
+            String id = BmfLcdpPublish.recordId(pc, "app");
+            assertTrue("OID 必须是 20 位：" + id, id.matches("[0-9A-Z]{20}"));
+            assertTrue("OID 保留官方集团码并带插件签名：" + id, id.startsWith("0001TS05"));
+            assertEquals("同一业务键生成稳定 OID", id, BmfLcdpPublish.recordId(pc, "app"));
+            assertTrue("不同业务键必须生成不同 OID",
+                    !id.equals(BmfLcdpPublish.recordId(pc, "page")));
+        });
         run("Business flow validates metadata and emits both reference behavior and bill type registration", () -> {
             var options = new BmfLcdpPlan.PcOptions(BmfLcdpPlan.FunctionType.BUSINESS, "", "",
                     false, false, false, false, true, null, false, false, "", false, false, true);
@@ -82,10 +107,12 @@ final class BmfLcdpGenerationTest {
             var plan = BmfLcdpPlan.prepare(model, settings, BmfDdlDialect.POSTGRESQL);
             try (var connection = java.sql.DriverManager.getConnection("jdbc:sqlite::memory:");
                  var statement = connection.createStatement()) {
-                statement.execute("CREATE TABLE bd_billtype (pk_billtypecode, component, isapprovebill, isbizflowbill, dr)");
-                statement.execute("INSERT INTO bd_billtype VALUES ('FLOW01', 'sample', 'Y', 'N', 0), "
-                        + "('FLOW01', 'other', 'Y', 'N', 0), ('FLOW01', 'sample', 'N', 'N', 0), "
-                        + "('FLOW01', 'sample', 'Y', 'N', 1)");
+                statement.execute("CREATE TABLE bd_billtype (pk_billtypecode, component, isapprovebill, isbizflowbill, dr, istransaction)");
+                statement.execute("INSERT INTO bd_billtype VALUES ('FLOW01', 'sample', 'Y', 'N', 0, 'N'), "
+                        + "('FLOW01', 'sample', 'Y', 'N', 0, 'Y'), "
+                        + "('FLOW01', 'other', 'Y', 'N', 0, 'N'), "
+                        + "('FLOW01', 'sample', 'N', 'N', 0, 'N'), "
+                        + "('FLOW01', 'sample', 'Y', 'N', 1, 'N')");
                 for (String sql : BmfLcdpPublish.registrationStatements(plan)) {
                     statement.executeUpdate(sql);
                     statement.executeUpdate(sql);
@@ -97,6 +124,11 @@ final class BmfLcdpGenerationTest {
                     assertEquals("only an approval-enabled type is updated", "Y", rows.getString(2));
                     assertEquals("soft-deleted bill types are left alone", 0, rows.getInt(3));
                     assertTrue("only one bill type is updated", !rows.next());
+                }
+                try (var rows = statement.executeQuery(
+                        "SELECT COUNT(*) FROM bd_billtype WHERE istransaction = 'Y' AND isbizflowbill = 'Y'")) {
+                    rows.next();
+                    assertEquals("transaction types with same code are not updated", 0, rows.getInt(1));
                 }
             }
         });

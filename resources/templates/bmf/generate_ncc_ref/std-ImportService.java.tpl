@@ -1,4 +1,4 @@
-/*[- 官方 java/priv/[(${importServiceClass})].ftl 的 Excel 导入处理骨架。 -]*/package [(${packageName})];
+/*[- 官方 java/priv/[(${importServiceClass})].ftl 的 Excel 导入处理骨架。 -]*/package [(${implPackage})];
 
 import nc.vo.pub.BusinessException;
 import nccloud.bs.excel.IXChangeContext;

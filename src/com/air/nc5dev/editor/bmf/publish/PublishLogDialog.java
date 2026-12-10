@@ -16,6 +16,7 @@ import com.intellij.openapi.ui.DialogWrapper;
 import com.intellij.ui.components.JBList;
 import com.intellij.ui.components.JBScrollPane;
 import com.intellij.ui.components.JBTextArea;
+import com.intellij.ui.JBColor;
 import com.intellij.util.ui.JBUI;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -28,13 +29,26 @@ import javax.swing.JComponent;
 import javax.swing.JLabel;
 import javax.swing.JList;
 import javax.swing.JPanel;
+import javax.swing.JProgressBar;
 import javax.swing.JSplitPane;
 import javax.swing.JTabbedPane;
 import javax.swing.ListCellRenderer;
+import javax.swing.SwingConstants;
+import javax.swing.UIManager;
+import javax.swing.BorderFactory;
+import java.awt.BasicStroke;
 import java.awt.BorderLayout;
+import java.awt.Color;
 import java.awt.Component;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
+import java.awt.Font;
+import java.awt.FontMetrics;
+import java.awt.Graphics;
+import java.awt.Graphics2D;
+import java.awt.Insets;
+import java.awt.RenderingHints;
+import java.awt.Stroke;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
@@ -73,6 +87,8 @@ public final class PublishLogDialog extends DialogWrapper {
     // 第一个页签：步骤清单 + 日志明细
     private final DefaultListModel<Step> stepModel = new DefaultListModel<>();
     private final JBList<Step> stepList = new JBList<>(stepModel);
+    private final ProgressPanel progress = new ProgressPanel();
+    private final StatusChip statusChip = new StatusChip();
     private final JBTextArea area = new JBTextArea(10, 88);
 
     /** 本窗口创建的原生编辑器，窗口关闭时统一释放。 */
@@ -90,14 +106,19 @@ public final class PublishLogDialog extends DialogWrapper {
         area.setEditable(false);
         area.setLineWrap(true);
         area.setWrapStyleWord(true);
+        area.setFont(new Font(Font.MONOSPACED, Font.PLAIN, JBUI.scale(12)));
+        area.setMargin(new Insets(JBUI.scale(6), JBUI.scale(8), JBUI.scale(6), JBUI.scale(8)));
         stepList.setCellRenderer(new StepRenderer());
+        stepList.setFixedCellHeight(JBUI.scale(44));
+        stepList.setFocusable(false);
+        statusChip.update("准备中", chipColor(StepStatus.WAIT));
         init();
     }
 
     // ---------------- 发布步骤清单 ----------------
 
-    /** 步骤状态。 */
-    public enum StepStatus { WAIT, RUNNING, DONE, FAILED }
+    /** 步骤状态：等待 / 进行中 / 完成 / 失败 / 已跳过。 */
+    public enum StepStatus { WAIT, RUNNING, DONE, FAILED, SKIPPED }
 
     /** 一个发布子步骤。 */
     public static final class Step {
@@ -122,41 +143,312 @@ public final class PublishLogDialog extends DialogWrapper {
         }
     }
 
-    private static final class StepRenderer implements ListCellRenderer<Step> {
-        private final JLabel label = new JLabel();
+    /** 时间线步骤行：左侧状态圆点 + 连接线，中间名称/详情，右侧状态文字。 */
+    private static final class StepRenderer extends JPanel implements ListCellRenderer<Step> {
+        private final TimelineIcon timeline = new TimelineIcon();
+        private final JLabel nameLabel = new JLabel();
+        private final JLabel detailLabel = new JLabel();
+        private final JLabel statusLabel = new JLabel();
+
+        private StepRenderer() {
+            super(new BorderLayout(JBUI.scale(10), 0));
+            setOpaque(true);
+            nameLabel.setFont(nameLabel.getFont().deriveFont(Font.BOLD, JBUI.scale(12f)));
+            detailLabel.setFont(detailLabel.getFont().deriveFont(JBUI.scale(11f)));
+            statusLabel.setFont(statusLabel.getFont().deriveFont(JBUI.scale(11f)));
+            nameLabel.setOpaque(false);
+            detailLabel.setOpaque(false);
+            statusLabel.setOpaque(false);
+            JPanel text = new JPanel(new BorderLayout(0, JBUI.scale(2)));
+            text.setOpaque(false);
+            text.add(nameLabel, BorderLayout.NORTH);
+            text.add(detailLabel, BorderLayout.SOUTH);
+            add(timeline, BorderLayout.WEST);
+            add(text, BorderLayout.CENTER);
+            add(statusLabel, BorderLayout.EAST);
+            setBorder(BorderFactory.createCompoundBorder(
+                    BorderFactory.createMatteBorder(0, 0, 1, 0, lineColor()),
+                    JBUI.Borders.empty(4, 8, 4, 10)));
+        }
 
         @Override
         public Component getListCellRendererComponent(JList<? extends Step> list, Step value, int index,
                                                       boolean selected, boolean focus) {
-            if (value == null) {
-                label.setText("");
-                label.setIcon(null);
-                return label;
+            if (value == null) return this;
+            Color background = selected ? list.getSelectionBackground() : list.getBackground();
+            setBackground(background != null ? background : UIManagerColor.panel());
+            Color foreground = selected ? list.getSelectionForeground() : list.getForeground();
+            nameLabel.setForeground(foreground != null ? foreground : UIManagerColor.foreground());
+            detailLabel.setForeground(mutedColor());
+            statusLabel.setForeground(statusColor(value.status));
+            nameLabel.setText(String.format(Locale.ROOT, "%02d   %s", index + 1, value.name));
+            detailLabel.setText(value.detail == null || value.detail.isEmpty() ? " " : value.detail);
+            statusLabel.setText(labelOf(value.status));
+            timeline.configure(value.status, index == list.getModel().getSize() - 1);
+            return this;
+        }
+    }
+
+    /** 时间线左侧：状态圆点 + 向下的淡色连接线。 */
+    private static final class TimelineIcon extends JPanel {
+        private StepStatus status = StepStatus.WAIT;
+        private boolean last = false;
+
+        private TimelineIcon() {
+            setOpaque(false);
+            setPreferredSize(JBUI.size(24, 36));
+        }
+
+        private void configure(StepStatus status, boolean last) {
+            if (this.status == status && this.last == last) return;
+            this.status = status;
+            this.last = last;
+            repaint();
+        }
+
+        @Override
+        protected void paintComponent(Graphics graphics) {
+            super.paintComponent(graphics);
+            int centerX = getWidth() / 2;
+            int centerY = getHeight() / 2;
+            if (!last) {
+                graphics.setColor(lineColor());
+                graphics.drawLine(centerX, centerY + JBUI.scale(11), centerX, getHeight() - JBUI.scale(2));
             }
-            Icon icon;
-            switch (value.status) {
-                case DONE:
-                    icon = AllIcons.Actions.Checked;
-                    break;
-                case FAILED:
-                    icon = AllIcons.General.Error;
-                    break;
-                case RUNNING:
-                    icon = AllIcons.Process.Step_1;
-                    break;
-                default:
-                    icon = AllIcons.Actions.Forward;
+            Icon icon = new StatusIcon(status);
+            icon.paintIcon(this, graphics, centerX - icon.getIconWidth() / 2,
+                    centerY - icon.getIconHeight() / 2);
+        }
+    }
+
+    /** 自绘状态图标，避免不同 IDEA 版本图标风格不一致。 */
+    private static final class StatusIcon implements Icon {
+        private final StepStatus status;
+        private final int size = JBUI.scale(18);
+
+        private StatusIcon(StepStatus status) {
+            this.status = status;
+        }
+
+        @Override
+        public int getIconWidth() {
+            return size;
+        }
+
+        @Override
+        public int getIconHeight() {
+            return size;
+        }
+
+        @Override
+        public void paintIcon(Component component, Graphics graphics, int x, int y) {
+            Graphics2D g = (Graphics2D) graphics.create();
+            try {
+                g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                Color color = statusColor(status);
+                if (status == StepStatus.WAIT) {
+                    g.setColor(color);
+                    g.setStroke(new BasicStroke(JBUI.scale(2f)));
+                    g.drawOval(x + 1, y + 1, size - 2, size - 2);
+                    g.setColor(new Color(color.getRed(), color.getGreen(), color.getBlue(), 90));
+                    g.fillOval(x + size / 2 - 2, y + size / 2 - 2, 4, 4);
+                    return;
+                }
+                g.setColor(color);
+                g.fillOval(x, y, size, size);
+                g.setColor(Color.WHITE);
+                Stroke stroke = new BasicStroke(JBUI.scale(2f), BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND);
+                g.setStroke(stroke);
+                int s = size;
+                switch (status) {
+                    case DONE:
+                        g.drawLine(x + s / 4, y + s / 2, x + s * 2 / 5, y + s * 3 / 5);
+                        g.drawLine(x + s * 2 / 5, y + s * 3 / 5, x + s * 3 / 4, y + s / 4);
+                        break;
+                    case FAILED:
+                        g.drawLine(x + s / 3, y + s / 3, x + s * 2 / 3, y + s * 2 / 3);
+                        g.drawLine(x + s * 2 / 3, y + s / 3, x + s / 3, y + s * 2 / 3);
+                        break;
+                    case SKIPPED:
+                        g.drawLine(x + s / 4, y + s / 2, x + s * 3 / 4, y + s / 2);
+                        break;
+                    case RUNNING:
+                    default:
+                        g.drawArc(x + s / 5, y + s / 5, s * 3 / 5, s * 3 / 5, 80, 260);
+                        break;
+                }
+            } finally {
+                g.dispose();
             }
-            label.setIcon(icon);
-            String text = value.name;
-            if (value.detail != null && !value.detail.isEmpty()) {
-                text = text + " · " + value.detail;
+        }
+    }
+
+    /** 顶部卡片式进度条，主题自适应，等待时显示流动高光。 */
+    private static final class ProgressPanel extends JComponent {
+        private int value;
+        private int maximum = 1;
+        private String text = "";
+        private boolean indeterminate;
+        private final javax.swing.Timer animator = new javax.swing.Timer(70, event -> repaint());
+
+        private ProgressPanel() {
+            setOpaque(false);
+            setPreferredSize(JBUI.size(10, 22));
+        }
+
+        private void update(int value, int maximum, String text, boolean indeterminate) {
+            this.value = value;
+            this.maximum = Math.max(maximum, 1);
+            this.text = text == null ? "" : text;
+            setIndeterminate(indeterminate);
+            repaint();
+        }
+
+        private void setIndeterminate(boolean indeterminate) {
+            if (this.indeterminate == indeterminate) return;
+            this.indeterminate = indeterminate;
+            if (indeterminate) animator.start();
+            else animator.stop();
+        }
+
+        private void stop() {
+            animator.stop();
+        }
+
+        @Override
+        protected void paintComponent(Graphics graphics) {
+            super.paintComponent(graphics);
+            int width = getWidth();
+            int height = getHeight();
+            if (width <= 2 || height <= 2) return;
+            Graphics2D g = (Graphics2D) graphics.create();
+            try {
+                g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                int pad = 1;
+                int w = width - pad * 2;
+                int h = height - pad * 2;
+                int arc = h;
+                g.setColor(new JBColor(new Color(0xE9ECF1), new Color(0x3C4149)));
+                g.fillRoundRect(pad, pad, w, h, arc, arc);
+                g.setColor(new JBColor(new Color(0xD0D5DD), new Color(0x515861)));
+                g.drawRoundRect(pad, pad, w, h, arc, arc);
+
+                int fillX = pad;
+                int fillW;
+                if (indeterminate) {
+                    fillW = Math.max(JBUI.scale(70), w / 3);
+                    long phase = System.currentTimeMillis() / 7;
+                    fillX = pad + (int) (phase % (w + fillW)) - fillW;
+                } else {
+                    double ratio = Math.max(0d, Math.min(1d, (double) value / maximum));
+                    fillW = (int) (w * ratio);
+                }
+                if (fillW > 0) {
+                    g.setPaint(new java.awt.GradientPaint(fillX, pad, statusColor(StepStatus.RUNNING),
+                            fillX + fillW, pad, statusColor(StepStatus.DONE)));
+                    g.fillRoundRect(fillX, pad, fillW, h, arc, arc);
+                }
+                g.setColor(new JBColor(new Color(0x303030), new Color(0xD6DAE0)));
+                FontMetrics metrics = g.getFontMetrics();
+                int textWidth = metrics.stringWidth(text);
+                g.drawString(text, (width - textWidth) / 2, (height + metrics.getAscent() - metrics.getDescent()) / 2);
+            } finally {
+                g.dispose();
             }
-            label.setText(text);
-            label.setOpaque(true);
-            label.setBackground(selected ? list.getSelectionBackground() : list.getBackground());
-            label.setForeground(selected ? list.getSelectionForeground() : list.getForeground());
-            return label;
+        }
+    }
+
+    /** 右上角状态徽标。 */
+    private static final class StatusChip extends JLabel {
+        private Color color = statusColor(StepStatus.WAIT);
+
+        private StatusChip() {
+            setHorizontalAlignment(SwingConstants.CENTER);
+            setOpaque(false);
+            setPreferredSize(JBUI.size(88, 24));
+            setFont(getFont().deriveFont(Font.BOLD, JBUI.scale(11f)));
+        }
+
+        private void update(String text, Color color) {
+            this.color = color == null ? statusColor(StepStatus.WAIT) : color;
+            setText(text);
+            setForeground(this.color);
+            revalidate();
+            repaint();
+        }
+
+        @Override
+        protected void paintComponent(Graphics graphics) {
+            Graphics2D g = (Graphics2D) graphics.create();
+            try {
+                g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                int h = getHeight() - 1;
+                int w = getWidth() - 1;
+                g.setColor(new Color(color.getRed(), color.getGreen(), color.getBlue(), 28));
+                g.fillRoundRect(0, 0, w, h, h, h);
+                g.setColor(color);
+                g.drawRoundRect(0, 0, w, h, h, h);
+            } finally {
+                g.dispose();
+            }
+            super.paintComponent(graphics);
+        }
+    }
+
+    /** 只用来取主题色，避免各处重复 UIManager 查找。 */
+    private static final class UIManagerColor {
+        private static Color panel() {
+            Color color = UIManager.getColor("Panel.background");
+            return color == null ? Color.DARK_GRAY : color;
+        }
+
+        private static Color foreground() {
+            Color color = UIManager.getColor("Label.foreground");
+            return color == null ? Color.LIGHT_GRAY : color;
+        }
+    }
+
+    private static Color statusColor(StepStatus status) {
+        switch (status) {
+            case DONE:
+                return new JBColor(new Color(0x2E7D32), new Color(0x81C784));
+            case FAILED:
+                return new JBColor(new Color(0xC62828), new Color(0xEF5350));
+            case RUNNING:
+                return new JBColor(new Color(0x1565C0), new Color(0x64B5F6));
+            case SKIPPED:
+                return new JBColor(new Color(0x7B6F66), new Color(0xA1887F));
+            case WAIT:
+            default:
+                return new JBColor(new Color(0xA0A5AC), new Color(0x7A828C));
+        }
+    }
+
+    private static Color chipColor(StepStatus status) {
+        return statusColor(status);
+    }
+
+    private static Color mutedColor() {
+        return new JBColor(new Color(0x6B7078), new Color(0x9AA0A6));
+    }
+
+    private static Color lineColor() {
+        return new JBColor(new Color(0xE4E7EC), new Color(0x4B515A));
+    }
+
+    private static String labelOf(StepStatus status) {
+        switch (status) {
+            case DONE:
+                return "已完成";
+            case FAILED:
+                return "失败";
+            case RUNNING:
+                return "进行中";
+            case SKIPPED:
+                return "已跳过";
+            case WAIT:
+            default:
+                return "等待";
         }
     }
 
@@ -168,6 +460,7 @@ public final class PublishLogDialog extends DialogWrapper {
             for (String name : copy) {
                 stepModel.addElement(new Step(name));
             }
+            refreshProgress();
         };
         invoke(write);
     }
@@ -175,6 +468,17 @@ public final class PublishLogDialog extends DialogWrapper {
     /** 声明某个步骤完成：打钩 ✓。 */
     public void stepDone(String name) {
         updateStep(name, StepStatus.DONE, null);
+    }
+
+    /** 声明某个步骤完成并附带说明；说明里含「跳过」时按已跳过渲染。 */
+    public void stepDone(String name, String detail) {
+        StepStatus status = detail != null && detail.contains("跳过") ? StepStatus.SKIPPED : StepStatus.DONE;
+        updateStep(name, status, detail);
+    }
+
+    /** 显式声明某个步骤已跳过。 */
+    public void stepSkipped(String name, String detail) {
+        updateStep(name, StepStatus.SKIPPED, detail);
     }
 
     /** 声明某个步骤失败：打叉 ✗，可附失败原因。 */
@@ -197,14 +501,48 @@ public final class PublishLogDialog extends DialogWrapper {
             for (int i = 0; i < stepModel.size(); i++) {
                 Step step = stepModel.get(i);
                 if (!step.name.equals(name)) continue;
-                if (status != null) step.status = status;
+                // 调用方在跳过之后常会再调用一次 stepDone(name)，这里保留「已跳过」语义。
+                boolean keepSkipped = status == StepStatus.DONE && step.status == StepStatus.SKIPPED
+                        && (detail == null || detail.isEmpty());
+                if (status != null && !keepSkipped) step.status = status;
                 if (detail != null) step.detail = detail;
-                // 触发重绘。
+                // 触发重绘并刷新整体进度。
                 stepModel.set(i, step);
+                refreshProgress();
                 return;
             }
         };
         invoke(write);
+    }
+
+    /** 根据步骤状态刷新卡片进度、状态徽标和步骤计数。 */
+    private void refreshProgress() {
+        int total = stepModel.size();
+        int finished = 0;
+        boolean failed = false;
+        for (int i = 0; i < total; i++) {
+            StepStatus status = stepModel.get(i).status;
+            if (status == StepStatus.DONE || status == StepStatus.FAILED || status == StepStatus.SKIPPED) finished++;
+            if (status == StepStatus.FAILED) failed = true;
+        }
+        progress.update(finished, total, finished + " / " + total + " 步完成",
+                running && finished == 0 && total > 0);
+        String chipText;
+        StepStatus chipStatus;
+        if (running) {
+            chipText = "进行中";
+            chipStatus = StepStatus.RUNNING;
+        } else if (failed) {
+            chipText = "失败";
+            chipStatus = StepStatus.FAILED;
+        } else if (total > 0 && finished == total) {
+            chipText = "完成";
+            chipStatus = StepStatus.DONE;
+        } else {
+            chipText = "准备中";
+            chipStatus = StepStatus.WAIT;
+        }
+        statusChip.update(chipText, chipColor(chipStatus));
     }
 
     // ---------------- 生命周期 / 日志 ----------------
@@ -212,6 +550,7 @@ public final class PublishLogDialog extends DialogWrapper {
     /** 进入发布中：禁止关闭窗口。 */
     public void start(String heading) {
         running = true;
+        invoke(this::refreshProgress);
         append(heading);
         append("———— 开始 " + LocalTime.now().format(TIME) + " ————");
     }
@@ -227,21 +566,32 @@ public final class PublishLogDialog extends DialogWrapper {
         invoke(write);
     }
 
-    /** 发布结束：解锁关闭，并输出结论。 */
+    /** 任务结束：解锁关闭，并输出结论。 */
     public void finish(String result) {
         running = false;
+        invoke(this::refreshProgress);
         append(result);
         append("———— 结束 " + LocalTime.now().format(TIME) + " ————");
     }
 
     /** 发布成功结束：标题栏追加「发布成功完成!」。 */
     public void finishSuccess(String result) {
+        finishSuccess(result, "发布成功完成!");
+    }
+
+    /** 通用成功结束：调用方可自定义标题后缀（如「导出成功完成!」）。 */
+    public void finishSuccess(String result, String titleSuffix) {
         finish(result);
-        setTitle(baseTitle + " · 发布成功完成!");
+        setTitle(baseTitle + " · " + titleSuffix);
     }
 
     /** 发布失败结束：标题栏追加「发布失败!」，并把当前进行中的步骤标为失败。 */
     public void finishFailure(String result) {
+        finishFailure(result, "发布失败!");
+    }
+
+    /** 通用失败结束：调用方可自定义标题后缀（如「导出失败!」）。 */
+    public void finishFailure(String result, String titleSuffix) {
         running = false;
         Runnable write = () -> {
             for (int i = 0; i < stepModel.size(); i++) {
@@ -251,11 +601,12 @@ public final class PublishLogDialog extends DialogWrapper {
                     stepModel.set(i, step);
                 }
             }
+            refreshProgress();
         };
         invoke(write);
         append(result);
         append("———— 结束 " + LocalTime.now().format(TIME) + " ————");
-        setTitle(baseTitle + " · 发布失败!");
+        setTitle(baseTitle + " · " + titleSuffix);
     }
 
     /** 发布期间拦截 OK/关闭按钮，发布结束后正常关闭。 */
@@ -274,13 +625,43 @@ public final class PublishLogDialog extends DialogWrapper {
 
     @Override
     protected @Nullable JComponent createCenterPanel() {
-        // 第一个页签：上步骤清单、下日志明细。固定分栏比例，避免内容撑大窗口。
+        // 第一个页签：卡片式进度头 + 时间线步骤 + IDEA 控制台风格日志区。
+        JPanel header = new JPanel(new BorderLayout(0, JBUI.scale(6)));
+        header.setBorder(JBUI.Borders.empty(10, 12, 8, 12));
+        JLabel heading = new JLabel("执行步骤");
+        heading.setFont(heading.getFont().deriveFont(Font.BOLD, JBUI.scale(13f)));
+        JPanel headingRow = new JPanel(new BorderLayout());
+        headingRow.add(heading, BorderLayout.WEST);
+        headingRow.add(statusChip, BorderLayout.EAST);
+        header.add(headingRow, BorderLayout.NORTH);
+        progress.setPreferredSize(JBUI.size(10, 18));
+        header.add(progress, BorderLayout.CENTER);
+
         JBScrollPane stepScroll = new JBScrollPane(stepList);
-        stepScroll.setPreferredSize(JBUI.size(900, 220));
+        stepScroll.setBorder(JBUI.Borders.empty());
+        stepScroll.setPreferredSize(JBUI.size(900, 210));
+        JPanel stepPanel = new JPanel(new BorderLayout());
+        stepPanel.add(header, BorderLayout.NORTH);
+        stepPanel.add(stepScroll, BorderLayout.CENTER);
+
+        JLabel logHeading = new JLabel("  执行日志");
+        logHeading.setFont(logHeading.getFont().deriveFont(Font.BOLD, JBUI.scale(11f)));
+        logHeading.setBorder(JBUI.Borders.empty(4, 8));
+        JPanel logHeader = new JPanel(new BorderLayout());
+        logHeader.add(logHeading, BorderLayout.WEST);
+        logHeader.setBorder(BorderFactory.createMatteBorder(1, 0, 0, 0, lineColor()));
+
         JBScrollPane logScroll = new JBScrollPane(area);
-        logScroll.setPreferredSize(JBUI.size(900, 300));
-        JSplitPane split = new JSplitPane(JSplitPane.VERTICAL_SPLIT, stepScroll, logScroll);
-        split.setResizeWeight(0.42);
+        logScroll.setBorder(JBUI.Borders.empty(6, 8, 8, 8));
+        logScroll.setPreferredSize(JBUI.size(900, 250));
+        JPanel logPanel = new JPanel(new BorderLayout());
+        logPanel.add(logHeader, BorderLayout.NORTH);
+        logPanel.add(logScroll, BorderLayout.CENTER);
+
+        JSplitPane split = new JSplitPane(JSplitPane.VERTICAL_SPLIT, stepPanel, logPanel);
+        split.setResizeWeight(0.46);
+        split.setDividerSize(JBUI.scale(6));
+        split.setBorder(JBUI.Borders.empty());
         tabs.addTab(STEP_TAB, split);
         tabs.setPreferredSize(PREFERRED);
         return tabs;
@@ -312,6 +693,7 @@ public final class PublishLogDialog extends DialogWrapper {
             }
         }
         editors.clear();
+        progress.stop();
         super.dispose();
     }
 

@@ -1,4 +1,4 @@
-/*[- 官方 java/priv/[(${exportServiceClass})].ftl 的 Excel 导出处理骨架。 -]*/package [(${packageName})];
+/*[- 官方 java/priv/[(${exportServiceClass})].ftl 的 Excel 导出处理骨架。 -]*/package [(${implPackage})];
 
 import java.util.List;
 import nc.vo.pub.BusinessException;

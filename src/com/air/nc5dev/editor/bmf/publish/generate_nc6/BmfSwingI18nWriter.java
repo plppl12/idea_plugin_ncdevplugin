@@ -27,13 +27,13 @@ public final class BmfSwingI18nWriter {
      * 多语资源注册表（对应"多语资源设置"按钮写入的资源主键行）。
      * 字段列序：pk_resregister（主键）、resid、resmodule、dr、ts。
      */
-    public static String RES_REGISTER_TABLE = "sm_res_register";
+    public static final String RES_REGISTER_TABLE = "sm_res_register";
 
     /**
      * 多语资源语言项表（每个资源 × 语言一行，resvalue 存多语文本）。
      * 字段列序：pk_resitem（主键）、pk_resregister、langcode、resvalue、dr、ts。
      */
-    public static String RES_ITEM_TABLE = "sm_res_item";
+    public static final String RES_ITEM_TABLE = "sm_res_item";
 
     private BmfSwingI18nWriter() {
     }

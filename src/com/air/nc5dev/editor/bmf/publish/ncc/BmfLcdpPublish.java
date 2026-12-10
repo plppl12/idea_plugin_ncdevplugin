@@ -672,16 +672,22 @@ public final class BmfLcdpPublish {
     }
 
     public static String deletionSql(BmfLcdpPlan plan) {
-        List<Map<String, String>> targets = deletionTargets(registrations(plan));
+        List<Map<String, String>> targets = deletionTargets(plan, registrations(plan));
         return targets.isEmpty() ? "" : BmfLcdpTemplates.sql(plan, "delete.sql", Map.of("targets", targets));
     }
 
-    private static List<Map<String, String>> deletionTargets(List<Registration> rows) {
+    private static List<Map<String, String>> deletionTargets(BmfLcdpPlan plan, List<Registration> rows) {
         List<Map<String, String>> targets = new ArrayList<>();
+        // 按表去重：单据模板/区域/字段等表会为每个字段生成一条注册，但删除条件都是按应用编码下钻，
+        // 完全等价，只需每个表保留一条 delete。逆序遍历保证子表（字段→区域→模板→页面→应用）优先。
+        java.util.Set<String> seen = new java.util.LinkedHashSet<>();
         for (int index = rows.size() - 1; index >= 0; index--) {
             Registration row = rows.get(index);
-            if (row.key != null) {
-                targets.add(Map.of("table", row.table, "key", row.key));
+            if (row.key != null && row.idColumn != null && seen.add(row.table)) {
+                targets.add(Map.of(
+                        "table", row.table,
+                        "pk", row.idColumn,
+                        "where", row.naturalWhere == null ? row.key : row.naturalWhere));
             }
         }
         return targets;
@@ -980,13 +986,14 @@ public final class BmfLcdpPublish {
     private static List<Registration> userDefRegistration(BmfLcdpPlan plan) {
         List<Registration> statements = new ArrayList<>();
         for (BmfLcdpPlan.Entity entity : plan.userDefEntities()) {
-            String rule = stableId("userdef-rule/" + entity.id);
+            // 带 module/code，保证不同应用复用同一元数据时也不会共用同一个主键。
+            String rule = recordId(plan, "userdef-rule/" + entity.id);
             long count = entity.pageFields.stream().filter(field -> "CUSTOM".equals(field.dataType)).count();
             statements.add(upsert(plan, "bd_userdefrule", "pk_userdefrule", rule, Map.of(
                     "code", literal(plan, entity.area()), "name", literal(plan, entity.label), "ruletype", "0",
                     "itemcount", Long.toString(count), "parent_id", literal(plan, plan.settings.pc.userDefCategory))));
             statements.add(upsert(plan, "bd_userdefruleref", "pk_userdefruleref",
-                    stableId("userdef-reference/" + entity.id),
+                    recordId(plan, "userdef-reference/" + entity.id),
                     Map.of("pk_userdefrule", literal(plan, rule), "refclass", literal(plan, entity.id))));
         }
         return statements;
@@ -1075,21 +1082,86 @@ public final class BmfLcdpPublish {
         String key = idColumn + " = " + literal(plan, id);
         String insert = plan.dialect == BmfDdlDialect.ORACLE || plan.dialect == BmfDdlDialect.DM
                 ? "oracle/insert-if-missing.sql" : "insert-if-missing.sql";
-        return new Registration(table, key, List.of(BmfLcdpTemplates.sql(plan, "update.sql",
+        // 删除不能依赖本地推导的 id：官方 HOME 或旧版插件发布的行主键不同，必须按业务编码反查。
+        String natural = naturalWhere(plan, table, idColumn, id, values);
+        return new Registration(table, key, idColumn, natural, List.of(BmfLcdpTemplates.sql(plan, "update.sql",
                         Map.of("table", table, "assignments", assignment, "key", key)).stripTrailing(),
                 BmfLcdpTemplates.sql(plan, insert, Map.of("table", table, "key", key,
                         "columns", idColumn + ", " + String.join(", ", values.keySet()),
                         "values", literal(plan, id) + ", " + String.join(", ", values.values()))).stripTrailing()));
     }
 
+    /** 业务列优先级：命中第一个即用它定位真实行，绝不拿父记录的本地 id 当业务键。 */
+    private static final String[] NATURAL_COLUMNS = {
+            "code", "billtype", "billtypecode", "billcode", "menuitemcode", "btncode", "pagecode",
+            "rulecode", "refclass", "src_billtype", "dest_billtype", "destfield"
+    };
+
+    /**
+     * 生成按业务编码定位当前库中真实主键的条件。主应用链按 appcode/code 逐层下钻：
+     * 应用注册 → 页面/按钮/菜单 → 页面模板 → 区域 → 区域字段。
+     */
+    private static String naturalWhere(BmfLcdpPlan plan, String table, String idColumn, String id,
+                                       Map<String, String> values) {
+        String app = literal(plan, plan.settings.code());
+        String page = literal(plan, BmfLcdpSources.pageCode(plan));
+        switch (table) {
+            case "sm_appregister":
+                return "code = " + app;
+            case "sm_apppage":
+                return "parentcode = " + app;
+            case "sm_appbutnregister":
+                return "pagecode = " + page;
+            case "sm_appmenuitem":
+                return "appcode = " + app;
+            case "pub_page_templet":
+                return "appcode = " + app;
+            case "pub_area":
+                return "templetid IN (SELECT pk_page_templet FROM pub_page_templet WHERE appcode = " + app + ")";
+            case "pub_form_property":
+                return "areaid IN (SELECT pk_area FROM pub_area WHERE templetid IN "
+                        + "(SELECT pk_page_templet FROM pub_page_templet WHERE appcode = " + app + "))";
+            case "pub_bcr_nbcr":
+                return "code = " + app;
+            case "pub_bcr_rulebase":
+                return "rulecode = " + app;
+            case "pub_bcr_elem":
+                return "pk_billcodebase IN (SELECT pk_billcodebase FROM pub_bcr_rulebase WHERE rulecode = "
+                        + app + ")";
+            case "pub_vochange":
+                return "dest_billtype = " + app;
+            case "pub_vochange_b":
+                return "pk_vochange IN (SELECT pk_vochange FROM pub_vochange WHERE dest_billtype = " + app + ")";
+            default:
+                break;
+        }
+        for (String column : NATURAL_COLUMNS) {
+            String value = values.get(column);
+            if (value != null) {
+                return column + " = " + value;
+            }
+        }
+        return idColumn + " = " + literal(plan, id);
+    }
+
     public static final class Registration {
         public final String table;
         public final String key;
         public final List<String> statements;
+        /** 真实主键列名，删除时按业务编码从库中反查，不依赖本地推导的 id。 */
+        public final String idColumn;
+        /** 按业务编码定位记录的条件；为空时退回按本地 id 删除。 */
+        public final String naturalWhere;
 
         Registration(String table, String key, List<String> statements) {
+            this(table, key, null, null, statements);
+        }
+
+        Registration(String table, String key, String idColumn, String naturalWhere, List<String> statements) {
             this.table = table;
             this.key = key;
+            this.idColumn = idColumn;
+            this.naturalWhere = naturalWhere;
             this.statements = statements;
         }
     }
@@ -1103,8 +1175,8 @@ public final class BmfLcdpPublish {
     }
 
     private static String stableId(String value) {
-        var id = java.util.UUID.nameUUIDFromBytes(value.toLowerCase(Locale.ROOT).getBytes(StandardCharsets.UTF_8));
-        return String.format(Locale.ROOT, "LCDP%016X", id.getLeastSignificantBits());
+        // 与 NC6 及官方 OidGenerator 一致：4+2+14 = 20 位 NC 主键格式。
+        return com.air.nc5dev.util.NcOidUtil.stableOid(value);
     }
 
     public static String literal(BmfLcdpPlan plan, String value) {
@@ -1170,7 +1242,7 @@ public final class BmfLcdpPublish {
         List<Registration> registrations = registrations(plan);
         List<String> statements = registrations.stream().flatMap(row -> row.statements.stream())
                 .collect(java.util.stream.Collectors.toList());
-        List<Map<String, String>> deleteTargets = deletionTargets(registrations);
+        List<Map<String, String>> deleteTargets = deletionTargets(plan, registrations);
         String schemaSql = plan.ddl == null ? "" : plan.ddl.script();
         String registerSql = registrationSql(plan, statements);
         String deleteSql = deleteTargets.isEmpty() ? ""
@@ -1435,7 +1507,7 @@ public final class BmfLcdpPublish {
                 query.setString(1, entity.id);
                 try (var rows = query.executeQuery()) {
                     while (rows.next()) {
-                        if (!stableId("userdef-rule/" + entity.id).equals(rows.getString(1).trim())) {
+                        if (!recordId(plan, "userdef-rule/" + entity.id).equals(rows.getString(1).trim())) {
                             throw new SQLException("实体已有自定义项注册，请保留现有配置：" + entity.label);
                         }
                     }

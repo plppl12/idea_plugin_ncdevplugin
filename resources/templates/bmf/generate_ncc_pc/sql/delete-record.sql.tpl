@@ -1,2 +1,2 @@
-/*[- 在线重发时在同一事务中清理一条生成器拥有的注册记录。
--]*/DELETE FROM [(${target.table})] WHERE [(${target.key})]
+/*[- 在线重发时按业务编码反查真实主键，在同一事务中清理。
+-]*/DELETE FROM [(${target.table})] WHERE [(${target.pk})] IN (SELECT [(${target.pk})] FROM (SELECT [(${target.pk})] AS [(${target.pk})] FROM [(${target.table})] WHERE [(${target.where})]) d)

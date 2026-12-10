@@ -91,6 +91,7 @@ public final class BmfLcdpMobileFullSources {
         model.put("voClass", vo);
         model.put("voSimple", vo.substring(vo.lastIndexOf('.') + 1));
         model.put("packageName", settings.javaPackage());
+        model.put("implPackage", BmfLcdpSources.serviceImplPackage(plan));
         model.put("serviceClass", BmfLcdpSources.coreServiceImpl(plan));
         model.put("serviceInterface", BmfLcdpSources.coreServiceInterface(plan));
         model.put("coreServiceInterface", BmfLcdpSources.coreServiceInterface(plan));
@@ -201,9 +202,9 @@ public final class BmfLcdpMobileFullSources {
         if ((boolean) model.get("flow") || (boolean) model.get("attachments")) {
             action(plan, model, "PFAction", "flow");
         }
-        BmfLcdpSources.javaFile(plan, BmfLcdpSources.coreServiceImpl(plan), BmfLcdpTemplates.render("generate_ncc_mobile", "mb-mobile-core-service.java", model), false);
-        BmfLcdpSources.javaFile(plan, BmfLcdpSources.translatorServiceClass(plan),
-                BmfLcdpTemplates.render("generate_ncc_mobile", "mb-mobile-translator-service.java", model), false);
+        BmfLcdpSources.privateJavaFile(plan, BmfLcdpSources.coreServiceImpl(plan), BmfLcdpTemplates.render("generate_ncc_mobile", "mb-mobile-core-service.java", model));
+        BmfLcdpSources.privateJavaFile(plan, BmfLcdpSources.translatorServiceClass(plan),
+                BmfLcdpTemplates.render("generate_ncc_mobile", "mb-mobile-translator-service.java", model));
         BmfLcdpSources.publicJavaFile(plan, BmfLcdpSources.coreServiceInterface(plan), BmfLcdpTemplates.render("generate_ncc_mobile", "mb-mobile-i-core-service.java", model));
         if ((boolean) model.get("flow")) {
             BmfLcdpSources.publicJavaFile(plan, "PFlowBillAction",

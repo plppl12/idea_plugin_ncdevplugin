@@ -1,4 +1,4 @@
-/*[- 官方 java/priv/[(${coreServiceImpl})].ftl 的核心服务实现骨架。 -]*/package [(${packageName})];
+/*[- 官方 java/priv/[(${coreServiceImpl})].ftl 的核心服务实现骨架。 -]*/package [(${implPackage})];
 
 import java.util.Map;
 import nc.codeplatform.framework.service.ServiceSupport;

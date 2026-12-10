@@ -3,6 +3,7 @@ package com.air.nc5dev.ui;
 import cn.hutool.core.io.FileUtil;
 import cn.hutool.core.util.StrUtil;
 import cn.hutool.core.util.ZipUtil;
+import com.air.nc5dev.editor.bmf.publish.PublishLogDialog;
 import com.air.nc5dev.enums.NcVersionEnum;
 import com.air.nc5dev.util.CollUtil;
 import com.air.nc5dev.util.ExceptionUtil;
@@ -125,6 +126,7 @@ public class PatcherDialog extends DialogWrapper {
     JComboBox ncVersion;
     JBCheckBox reNpmBuild;
     JBCheckBox format4Ygj;
+    JBCheckBox splitFrontBackend;
     JBCheckBox exportResources;
     JBCheckBox exportHotwebsClass;
     JBCheckBox exportModules;
@@ -434,6 +436,8 @@ public class PatcherDialog extends DialogWrapper {
     private DialogForm createStructureForm() {
         DialogForm form = new DialogForm();
         format4Ygj = exportOption("导出云管家格式", "format4Ygj", true);
+        splitFrontBackend = exportOption("前后端独立补丁包（前端仅 hotwebs/resources）", "splitFrontBackend", false);
+        splitFrontBackend.setToolTipText("默认关闭。勾选后一次生成两个 ZIP：前端包只包含 hotwebs/nccloud/resources，后端包包含其余全部内容。");
         zip = exportOption("生成 ZIP 压缩包", "zip", true);
         deleteDir = exportOption("只保留 ZIP（删除补丁目录）", "deleteDir", true);
         deleteDir.addActionListener(e -> {
@@ -442,8 +446,12 @@ public class PatcherDialog extends DialogWrapper {
             }
         });
         form.addRow(format4Ygj);
+        form.addRow(splitFrontBackend);
         form.addRow(zip);
         form.addRow(deleteDir);
+        splitFrontBackend.addActionListener(e -> {
+            if (splitFrontBackend.isSelected()) zip.setSelected(true);
+        });
 
         boolean fromProjectTree = ExportContentVO.EVENT_POPUP_CLICK.equals(event.getPlace());
         checkBox_OnlyTreeSelects = new JBCheckBox("只导出选中的模块或文件", fromProjectTree);
@@ -699,6 +707,7 @@ public class PatcherDialog extends DialogWrapper {
         reNpmBuild.setSelected(c.reNpmBuild);
         deleteDir.setSelected(c.deleteDir);
         format4Ygj.setSelected(c.format4Ygj);
+        splitFrontBackend.setSelected(c.isSplitFrontBackend());
         exportResources.setSelected(c.exportResources);
         exportHotwebsClass.setSelected(c.exportHotwebsClass);
         exportModules.setSelected(c.exportModules);
@@ -789,6 +798,8 @@ public class PatcherDialog extends DialogWrapper {
         contentVO.reNpmBuild = reNpmBuild.isSelected();
         contentVO.deleteDir = deleteDir.isSelected();
         contentVO.format4Ygj = format4Ygj.isSelected();
+        contentVO.splitFrontBackend = splitFrontBackend.isSelected();
+        if (contentVO.splitFrontBackend) contentVO.zip = true;
         contentVO.exportResources = exportResources.isSelected();
         contentVO.exportHotwebsClass = exportHotwebsClass.isSelected();
         contentVO.exportModules = exportModules.isSelected();
@@ -1236,6 +1247,22 @@ public class PatcherDialog extends DialogWrapper {
         return true;
     }
 
+    /** 补丁导出步骤清单：与实际执行链一一对应，未启用的步骤在运行时标记为「已跳过」。 */
+    private static List<String> patchExportSteps(ExportContentVO options, boolean selected,
+                                                 boolean frontendSelected, Set<String> predicted) {
+        List<String> steps = new ArrayList<>();
+        steps.add("校验参数与输出目录");
+        steps.add("保存导出配置");
+        steps.add("构建前端资源");
+        steps.add("导出文件与 SQL");
+        steps.add("生成后端模块 JAR");
+        steps.add("转换云管家结构");
+        steps.add("压缩补丁包");
+        if (options.isSplitFrontBackend()) steps.add("生成前/后端独立补丁");
+        steps.add("打开结果目录");
+        return steps;
+    }
+
     private boolean startExport(ExportContentVO contentVO, Map<String, String> selection, boolean frontendSelected,
                                 Set<String> predicted) {
         if (isRuning) {
@@ -1257,85 +1284,147 @@ public class PatcherDialog extends DialogWrapper {
                 ConnectionUtil.initDataSourceClass(contentVO.temporaryDataSource, event.getProject(), contentPane);
             }
 
-            if (contentVO.saveConfig) {
-                ExportNCPatcherUtil.saveConfig(event.getProject(), contentVO);
-            }
+            List<String> steps = patchExportSteps(contentVO, selection != null, frontendSelected, predicted);
+            PublishLogDialog log = new PublishLogDialog(event.getProject(), "导出补丁 · 进度");
+            log.initSteps(steps);
+            // 导出工具链里的用户可读日志全部进入同一个步骤窗，不再只写 IDEA 右下角状态栏。
+            contentVO.logSink = log::append;
+            log.showLog();
+            log.start("开始导出补丁：" + contentVO.name);
+            final String[] currentStep = {steps.isEmpty() ? "导出补丁" : steps.get(0)};
+            final boolean[] finished = {false};
 
             Task.Backgroundable backgroundable = new Task.Backgroundable(event.getProject(), "导出中...请等待...") {
+                private void begin(String step, ProgressIndicator indicator) {
+                    currentStep[0] = step;
+                    indicator.setText(step);
+                    log.stepRunning(step);
+                }
+
+                private void done(String step) {
+                    log.stepDone(step);
+                }
+
                 @Override
                 public void run(@NotNull ProgressIndicator indicator) {
-                    indicator.setText("正在玩命导出NC补丁包中...");
-                    indicator.setText2("导出成功后会自动打开文件夹： " + contentVO.outPath);
+                    indicator.setText2("导出位置： " + contentVO.outPath);
                     indicator.setIndeterminate(true);
                     long s = System.currentTimeMillis();
                     contentVO.indicator = indicator;
                     File opendir = null;
                     try {
-                        // 仅勾选导出时，选中了前端文件才执行已有的重建选项。
-                        // For checked exports, rebuild only if the selection contains frontend files.
-                        if (contentVO.exportResources && (contentVO.reNpmBuild || !predicted.isEmpty()) &&
-                                (selection == null || frontendSelected) && !contentVO.indicator.isCanceled()) {
-                            //你懂得！
-                            reBuildNpmPatcther(contentVO, indicator);
-                        }
+                        begin("校验参数与输出目录", indicator);
+                        if (selection != null) validateSelectedOutput(contentVO);
+                        done("校验参数与输出目录");
 
+                        begin("保存导出配置", indicator);
+                        if (contentVO.saveConfig) ExportNCPatcherUtil.saveConfig(event.getProject(), contentVO);
+                        else log.stepDone("保存导出配置", "未勾选，已跳过");
+
+                        begin("构建前端资源", indicator);
+                        boolean rebuildFrontend = contentVO.exportResources
+                                && (contentVO.reNpmBuild || !predicted.isEmpty())
+                                && (selection == null || frontendSelected)
+                                && !contentVO.indicator.isCanceled();
+                        if (rebuildFrontend) reBuildNpmPatcther(contentVO, indicator);
+                        else log.stepDone("构建前端资源", "未勾选或无需构建，已跳过");
+
+                        begin("导出文件与 SQL", indicator);
                         if (!contentVO.indicator.isCanceled()) {
-                            if (selection == null) ExportNCPatcherUtil.export(contentVO);
-                            else ExportNCPatcherUtil.exportSelected(contentVO, selection, predicted);
+                            if (contentVO.isSplitFrontBackend()) {
+                                log.stepDone("导出文件与 SQL", "拆分为前/后端两次导出");
+                            } else if (selection == null) {
+                                ExportNCPatcherUtil.export(contentVO);
+                            } else {
+                                ExportNCPatcherUtil.exportSelected(contentVO, selection, predicted);
+                            }
                         }
+                        done("导出文件与 SQL");
 
-                        indicator.checkCanceled();
+                        begin("生成后端模块 JAR", indicator);
+                        log.stepDone("生成后端模块 JAR", contentVO.exportModules || contentVO.exportHotwebsClass
+                                ? "随文件导出阶段完成" : "未勾选，已跳过");
 
+                        begin("转换云管家结构", indicator);
+                        log.stepDone("转换云管家结构", contentVO.isFormat4Ygj()
+                                ? "已按云管家目录整理" : "未勾选，已跳过");
+
+                        begin("压缩补丁包", indicator);
                         File dirToOpen = new File(contentVO.getOutPath());
-
-                        LogUtil.infoAndHide("导出补丁原始目录： " + dirToOpen.getPath());
-
-                        if (contentVO.zip) {
-                            opendir = zipPathcers(contentVO, dirToOpen);
+                        log.append("导出补丁原始目录： " + dirToOpen.getPath());
+                        if (contentVO.isSplitManaged()) {
+                            log.stepDone("压缩补丁包", "前/后端补丁包已分别压缩");
+                            opendir = dirToOpen.getAbsoluteFile().getParentFile();
+                        } else if (contentVO.zip) {
+                            opendir = zipPathcers(contentVO, dirToOpen, log);
                             indicator.checkCanceled();
                             if (contentVO.isDeleteDir()) {
                                 FileUtil.del(contentVO.isFormat4Ygj() ? dirToOpen : dirToOpen.getParentFile());
                             }
                         } else {
+                            log.stepDone("压缩补丁包", "未勾选，已跳过");
                             opendir = contentVO.isFormat4Ygj() ? dirToOpen : dirToOpen.getParentFile();
                         }
-                        LogUtil.infoAndHide("补丁导出完成，用时 " + ((System.currentTimeMillis() - s) / 1000.0d)
-                                + " 秒。位置 " + opendir.getPath());
+                        if (!contentVO.isSplitManaged()) done("压缩补丁包");
 
+                        if (contentVO.isSplitFrontBackend()) {
+                            begin("生成前/后端独立补丁", indicator);
+                            log.stepDone("生成前/后端独立补丁", "前端仅 hotwebs/nccloud/resources，后端为其余内容");
+                        }
+
+                        begin("打开结果目录", indicator);
+                        log.append("补丁导出完成，用时 " + ((System.currentTimeMillis() - s) / 1000.0d)
+                                + " 秒。位置 " + (opendir == null ? contentVO.outPath : opendir.getPath()));
                         if (opendir != null) {
                             try {
                                 if (!opendir.exists()) {
                                     opendir = opendir.getParentFile();
-                                    if (!opendir.exists()) {
-                                        opendir = opendir.getParentFile();
-                                    }
+                                    if (!opendir.exists()) opendir = opendir.getParentFile();
                                 }
-
                                 IoUtil.tryOpenFileExpolor(opendir);
                             } catch (Throwable ioException) {
                                 ioException.printStackTrace();
-                                LogUtil.infoAndHide("导出成功！路径: " + opendir.getPath());
+                                log.append("导出成功！路径: " + opendir.getPath());
                             }
                         }
+                        done("打开结果目录");
+                        finished[0] = true;
+                        log.finishSuccess("补丁导出成功完成！", "导出成功完成!");
 
                     } catch (com.intellij.openapi.progress.ProcessCanceledException canceled) {
-                        LogUtil.infoAndHide("已取消补丁导出");
+                        log.append("已取消补丁导出");
+                        log.stepFailed(currentStep[0], "用户取消");
+                        log.finishFailure("补丁导出已取消", "导出已取消");
+                        finished[0] = true;
                         throw canceled;
                     } catch (Exception error) {
                         LogUtil.error("补丁导出失败", error);
-                        if (selection != null) throw new IllegalStateException(error.getMessage(), error);
+                        log.appendFailure("补丁导出失败", error);
+                        log.stepFailed(currentStep[0], String.valueOf(error.getMessage()));
+                        log.finishFailure("补丁导出失败：" + error.getMessage(), "导出失败!");
+                        finished[0] = true;
+                        throw new IllegalStateException(error.getMessage(), error);
                     }
                 }
 
                 @Override
                 public void onThrowable(@NotNull Throwable error) {
-                    Messages.showErrorDialog(event.getProject(), Objects.toString(error.getMessage(),
-                            error.toString()), "补丁导出失败");
+                    if (!finished[0]) {
+                        log.appendFailure("补丁导出失败", error);
+                        log.stepFailed(currentStep[0], String.valueOf(error.getMessage()));
+                        log.finishFailure("补丁导出失败：" + error.getMessage(), "导出失败!");
+                        finished[0] = true;
+                    }
                 }
 
                 @Override
                 public void onFinished() {
                     isRuning = false;
+                    contentVO.logSink = null;
+                    if (!finished[0]) {
+                        log.finishFailure("补丁导出未正常完成", "导出未完成");
+                        finished[0] = true;
+                    }
                 }
             };
             backgroundable.setCancelText("停止导出");
@@ -1386,7 +1475,7 @@ public class PatcherDialog extends DialogWrapper {
         }
     }
 
-    private File zipPathcers(ExportContentVO contentVO, File dirToOpen) {
+    private File zipPathcers(ExportContentVO contentVO, File dirToOpen, PublishLogDialog log) {
         File zip = null;
         if (contentVO.isFormat4Ygj()) {
             zip = new File(dirToOpen.getParentFile(), dirToOpen.getName() + ".zip");
@@ -1398,7 +1487,7 @@ public class PatcherDialog extends DialogWrapper {
             zip = ZipUtil.zip(dirToOpen.getParentFile());
         }
 
-        LogUtil.infoAndHide("自动打包成补丁zip压缩包的硬盘路径： " + zip.getPath() + " ,文件夹: " + dirToOpen.getPath());
+        log.append("自动打包成补丁zip压缩包的硬盘路径： " + zip.getPath() + " ,文件夹: " + dirToOpen.getPath());
 
         return zip;
     }

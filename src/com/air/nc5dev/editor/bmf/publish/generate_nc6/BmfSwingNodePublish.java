@@ -294,20 +294,23 @@ public final class BmfSwingNodePublish {
 
     private static void removeRegistrations(BmfSwingNodePlan plan, Connection database,
                                             ProgressIndicator progress) throws SQLException {
+        Set<String> seen = new LinkedHashSet<>();
         for (int index = plan.rows.size() - 1; index >= 0; index--) {
             progress.checkCanceled();
             var row = plan.rows.get(index);
+            if (!seen.add(row.table)) continue;
             progress.setText2("清理旧注册 · " + row.table);
+            // 与导出 delete.sql 共用同一套业务编码定位条件，官方 HOME / 旧插件发布的行也能命中。
+            Map<String, String> target = row.deleteTarget(plan.dialect);
             String sql = com.air.nc5dev.util.template.CodeTemplates.render("bmf/generate_nc6/sql/delete-record.sql",
-                    Map.of("table", row.table, "key", row.primaryKey));
+                    Map.of("table", target.get("table"), "pk", target.get("pk"), "where", target.get("where")));
             try (PreparedStatement statement = database.prepareStatement(sql)) {
                 statement.setQueryTimeout(SQL_TIMEOUT_SECONDS);
-                statement.setString(1, row.id);
                 statement.executeUpdate();
             } catch (SQLException error) {
                 error.printStackTrace();
                 logError(error.toString(), error);
-                throw new SQLException("清理旧注册失败：" + row.table + " / " + row.id,
+                throw new SQLException("清理旧注册失败：" + row.table + " / " + target.get("where"),
                         error.getSQLState(), error.getErrorCode(), error);
             }
         }

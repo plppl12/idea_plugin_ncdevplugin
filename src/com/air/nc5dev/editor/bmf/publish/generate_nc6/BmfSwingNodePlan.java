@@ -16,9 +16,11 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 import static com.air.nc5dev.editor.bmf.canvas.BmfCanvasDocument.attr;
@@ -91,6 +93,8 @@ public final class BmfSwingNodePlan {
         public final Map<String, Object> columns;
         public final String primaryKey;
         public final String id;
+        /** 按业务编码下钻出的删除条件；由 prepare() 在全部行就绪后统一赋值。 */
+        private String naturalWhere;
 
         public Row(String table, String primaryKey, String id, Object... pairs) {
             this.table = table;
@@ -111,8 +115,13 @@ public final class BmfSwingNodePlan {
                     .collect(Collectors.joining(", ")));
         }
 
+        /** 删除条件；永远按业务编码反查真实主键，不再使用本地推导 OID。 */
+        public String deleteWhere(BmfDdlDialect dialect) {
+            return naturalWhere == null ? primaryKey + " = " + literal(id, dialect) : naturalWhere;
+        }
+
         Map<String, String> deleteTarget(BmfDdlDialect dialect) {
-            return Map.of("table", table, "primaryKey", primaryKey, "id", literal(id, dialect));
+            return Map.of("table", table, "pk", primaryKey, "where", deleteWhere(dialect));
         }
 
         private String insertSql(String values) {
@@ -268,14 +277,19 @@ public final class BmfSwingNodePlan {
         // 官方「多语资源设置」注册：功能/菜单名按语种写 sm_res_register + sm_res_item。
         // 必须在 register.sql / delete.sql 由 rows 生成之前并入，才能进入发布与清理脚本。
         rows.addAll(BmfSwingI18nWriter.i18nRows(request));
+        assignNaturalWhere(rows, request, dialect);
 
         Map<String, String> files = BmfSwingNodeSources.generate(model, entities, request, billId, queryId, editSources);
         String script = CodeTemplates.render("bmf/generate_nc6/sql/publish.sql", Map.of("statements",
                 rows.stream().map(row -> row.script(dialect)).collect(Collectors.toList())));
         files.put(scriptPath(request, "register.sql"), script);
         List<Map<String, String>> deleteTargets = new ArrayList<>();
+        // 与 NCC 一样按表去重：同一张表的字段/按钮/语言项共用一条按父级下钻的删除条件。
+        // 逆序遍历保证子表（字段→区域→模板→功能注册）优先删除。
+        Set<String> seen = new LinkedHashSet<>();
         for (int index = rows.size() - 1; index >= 0; index--) {
-            deleteTargets.add(rows.get(index).deleteTarget(dialect));
+            Row row = rows.get(index);
+            if (seen.add(row.table)) deleteTargets.add(row.deleteTarget(dialect));
         }
         files.put(scriptPath(request, "delete.sql"), CodeTemplates.render("bmf/generate_nc6/sql/delete.sql",
                 Map.of("code", request.code, "targets", deleteTargets)));
@@ -413,16 +427,136 @@ public final class BmfSwingNodePlan {
         return value.isEmpty() ? null : value;
     }
 
-    public static String key(String node, String resource) {
-        try {
-            byte[] hash = MessageDigest.getInstance("SHA-256")
-                    .digest((node + "/" + resource).getBytes(StandardCharsets.UTF_8));
-            StringBuilder id = new StringBuilder("NC");
-            for (int i = 0; i < 9; i++) id.append(String.format(Locale.ROOT, "%02X", hash[i] & 0xff));
-            return id.toString();
-        } catch (NoSuchAlgorithmException error) {
-            throw new IllegalStateException(error);
+    /**
+     * 为每一行生成「业务编码 → 库内真实主键」的删除定位条件。
+     *
+     * <p>锚点是唯一功能编码 sm_funcregister.funcode；单据类型用
+     * pk_billtypecode + istransaction='N'；其余表按父子关联逐层下钻。
+     * 这样官方 HOME / 旧插件发布的行（主键不是本地 TS05 OID）也能被清理。</p>
+     */
+    private static void assignNaturalWhere(List<Row> rows, Request request, BmfDdlDialect dialect) {
+        String funcode = literal(request.code, dialect);
+        String module = literal(request.moduleCode, dialect);
+        String transactionFlag = literal("N", null);
+        String billType = literal(value(rows, "bd_billtype", "pk_billtypecode",
+                request.options.value("billType", request.code + "bt")), dialect);
+        String queryCode = literal(value(rows, "pub_query_templet", "model_code",
+                request.options.value("queryCode", request.code)), dialect);
+        String ruleCode = value(rows, "pub_bcr_nbcr", "code", "");
+        String rule = literal(ruleCode, dialect);
+        String ruleName = literal(value(rows, "pub_bcr_nbcr", "name", request.name), dialect);
+
+        String functionPk = "SELECT cfunid FROM sm_funcregister WHERE funcode = " + funcode;
+        String billTypePk = "SELECT pk_billtypeid FROM bd_billtype WHERE pk_billtypecode = " + billType
+                + " AND COALESCE(istransaction, 'N') = " + transactionFlag;
+        String billTempletPk = "SELECT pk_billtemplet FROM pub_billtemplet WHERE nodecode = " + funcode
+                + " AND pk_billtypecode = " + billType;
+        String queryTempletPk = "SELECT id FROM pub_query_templet WHERE model_code = " + queryCode
+                + " AND node_code = " + funcode;
+        String permissionPk = "SELECT pk_permission_res FROM sm_permission_res WHERE resourcecode = " + billType;
+        String numberRulePk = "SELECT pk_nbcr FROM pub_bcr_nbcr WHERE code = " + rule;
+        String numberBasePk = "SELECT pk_billcodebase FROM pub_bcr_rulebase WHERE rulecode = " + rule;
+        String resIds = inValues(rows, "sm_res_register", "resid", dialect);
+        String resRegister = "resmodule = " + module + " AND resid IN (" + resIds + ")";
+
+        for (Row row : rows) {
+            switch (row.table) {
+                case "sm_funcregister":
+                    row.naturalWhere = "funcode = " + funcode;
+                    break;
+                case "sm_menuitemreg":
+                    row.naturalWhere = "menuitemcode = " + literal(column(row, "menuitemcode"), dialect)
+                            + " AND pk_menu = " + literal(column(row, "pk_menu"), dialect);
+                    break;
+                case "sm_butnregister":
+                    row.naturalWhere = "btncode IN (" + inValues(rows, row.table, "btncode", dialect)
+                            + ") AND parent_id IN (" + functionPk + ")";
+                    break;
+                case "sm_paramregister":
+                    row.naturalWhere = "paramname IN (" + inValues(rows, row.table, "paramname", dialect)
+                            + ") AND parentid IN (" + functionPk + ")";
+                    break;
+                case "pub_billtemplet":
+                    row.naturalWhere = "nodecode = " + funcode + " AND pk_billtypecode = " + billType
+                            + " AND modulecode = " + module;
+                    break;
+                case "pub_billtemplet_t":
+                case "pub_billtemplet_b":
+                    row.naturalWhere = "pk_billtemplet IN (" + billTempletPk + ")";
+                    break;
+                case "pub_query_templet":
+                    row.naturalWhere = "model_code = " + queryCode + " AND node_code = " + funcode;
+                    break;
+                case "pub_query_condition":
+                    row.naturalWhere = "pk_templet IN (" + queryTempletPk + ")";
+                    break;
+                case "pub_systemplate_base":
+                    row.naturalWhere = "funnode = " + funcode + " AND moduleid = " + module;
+                    break;
+                case "bd_billtype":
+                    row.naturalWhere = "pk_billtypecode = " + billType
+                            + " AND COALESCE(istransaction, 'N') = " + transactionFlag;
+                    break;
+                case "sm_permission_res":
+                    row.naturalWhere = "resourcecode = " + billType + " AND ownmodule = " + module;
+                    break;
+                case "sm_rule_type":
+                    row.naturalWhere = "typecode = " + literal(column(row, "typecode"), dialect)
+                            + " AND ownresource IN (" + permissionPk + ")";
+                    break;
+                case "pub_billaction":
+                case "pub_busiclass":
+                    row.naturalWhere = "pk_billtypeid IN (" + billTypePk + ")";
+                    break;
+                case "pub_bcr_nbcr":
+                    row.naturalWhere = "code = " + rule + " AND name = " + ruleName;
+                    break;
+                case "pub_bcr_rulebase":
+                    row.naturalWhere = "rulecode = " + rule + " AND pk_nbcr IN (" + numberRulePk + ")";
+                    break;
+                case "pub_bcr_elem":
+                    row.naturalWhere = "pk_billcodebase IN (" + numberBasePk + ")";
+                    break;
+                case "pub_print_template":
+                    row.naturalWhere = "vnodecode = " + funcode + " AND vtemplatecode = "
+                            + literal(column(row, "vtemplatecode"), dialect);
+                    break;
+                case BmfSwingI18nWriter.RES_REGISTER_TABLE:
+                    row.naturalWhere = resRegister;
+                    break;
+                case BmfSwingI18nWriter.RES_ITEM_TABLE:
+                    row.naturalWhere = "pk_resregister IN (SELECT pk_resregister FROM sm_res_register WHERE "
+                            + resRegister + ")";
+                    break;
+                default:
+                    break;
+            }
         }
+    }
+
+    private static Object column(Row row, String name) {
+        return row.columns.get(name);
+    }
+
+    private static String value(List<Row> rows, String table, String column, String fallback) {
+        for (Row row : rows) {
+            if (!table.equals(row.table)) continue;
+            Object value = row.columns.get(column);
+            if (value != null) return value.toString();
+        }
+        return fallback;
+    }
+
+    private static String inValues(List<Row> rows, String table, String column, BmfDdlDialect dialect) {
+        String values = rows.stream().filter(row -> table.equals(row.table))
+                .map(row -> row.columns.get(column)).filter(value -> value != null)
+                .map(value -> literal(value, dialect)).distinct().collect(Collectors.joining(", "));
+        return values.isEmpty() ? "NULL" : values;
+    }
+
+    public static String key(String node, String resource) {
+        // 官方 OidGenerator.nextOid(dataSource, groupNumber) 的 20 位主键格式。
+        return com.air.nc5dev.util.NcOidUtil.stableOid(node + "/" + resource);
     }
 
     private static String literal(Object value, BmfDdlDialect dialect) {

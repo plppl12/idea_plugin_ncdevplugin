@@ -49,6 +49,7 @@ final class BmfSwingNodePublishTest {
         run("删除脚本覆盖本次注册的主键并按依赖逆序输出", BmfSwingNodePublishTest::verifyDeleteScript);
         run("受影响表按时间及序号备份且复制全部列和数据", BmfSwingNodePublishTest::verifyBackup);
         run("官方模板输出路径与 UPM 实现类", BmfSwingNodePublishTest::verifyOfficialOutputPaths);
+        run("NC6 主键使用官方 20 位 OID 格式", BmfSwingNodePublishTest::verifyNc6Oid);
         run("档案与树卡生成对应维护和设计资源", BmfSwingNodePublishTest::verifyExtraNodeTypes);
         run("主子表计划包含子表页签和聚合查询", BmfSwingNodePublishTest::verifyMasterDetail);
         run("主子表卡片绑定 NC65 编辑事件和模板字段", BmfSwingNodePublishTest::verifyEditHandlers);
@@ -205,11 +206,14 @@ final class BmfSwingNodePublishTest {
                     new BmfSwingNodePlan.Request(BmfSwingNodePlan.Kind.SINGLE_BILL, "DEMO01", "部件",
                             "demo", "9901", "", "", "DEMO01M", "PARENT", "nc.demo.widget"), dialect);
             String script = verifyDeleteTargets(withMenu);
-            assertContains("独立菜单记录按主键删除", script, "DELETE FROM sm_menuitemreg WHERE pk_menuitem = ");
+            assertContains("菜单按编码和官方菜单组下钻", script, "menuitemcode = ");
+            assertContains("菜单包含官方 pk_menu 常量", script, "pk_menu = ");
             assertNotContains("无菜单时不生成菜单删除", verifyDeleteTargets(plan(dialect)), "sm_menuitemreg");
         }
-        assertContains("主子表字段纳入删除脚本", verifyDeleteTargets(masterDetailPlan()),
-                "DELETE FROM pub_billtemplet_b WHERE pk_billtemplet_b = ");
+        String master = verifyDeleteTargets(masterDetailPlan());
+        assertContains("主子表字段纳入删除脚本", master, "DELETE FROM pub_billtemplet_b WHERE ");
+        assertContains("字段按单据模板下钻", master,
+                "pk_billtemplet IN (SELECT pk_billtemplet FROM pub_billtemplet WHERE nodecode = ");
     }
 
     private static void verifyBackup() throws Exception {
@@ -238,6 +242,15 @@ final class BmfSwingNodePublishTest {
                 assertContains("展示失败的表名", error.getMessage(), "absent");
             }
         }
+    }
+
+    private static void verifyNc6Oid() {
+        String id = BmfSwingNodePlan.key("node", "resource");
+        assertTrue("OID 必须是 20 位：" + id, id.matches("[0-9A-Z]{20}"));
+        assertTrue("OID 保留官方集团码并带插件签名：" + id, id.startsWith("0001TS05"));
+        assertEquals("同一业务键生成稳定 OID", id, BmfSwingNodePlan.key("node", "resource"));
+        assertTrue("不同业务键必须生成不同 OID",
+                !id.equals(BmfSwingNodePlan.key("node", "other")));
     }
 
     private static void verifyOfficialOutputPaths() throws Exception {
@@ -284,6 +297,10 @@ final class BmfSwingNodePublishTest {
             assertContains("自定义接口类名", plan.files.get("src/public/nc/demo/widget/service/IWidgetTree.java"),
                     "interface IWidgetTree");
             assertContains("生成可选注册", plan.files.get("script/DEMO03/register.sql"), "INSERT INTO bd_billtype");
+            String delete = plan.files.get(BmfSwingNodePlan.scriptPath(request, "delete.sql"));
+            assertContains("单据类型按业务编码反查", delete,
+                    "DELETE FROM bd_billtype WHERE pk_billtypeid IN (SELECT pk_billtypeid");
+            assertContains("单据类型排除交易类型", delete, "COALESCE(istransaction, 'N') = 'N'");
             assertContains("生成 UIF2 设计资源",
                     plan.files.get("uif2model/ace.uif2model.DEMO03.uif2model"), "uif2element");
             assertContains("官方固定生成 BPF", plan.files.get("METADATA/DEMO03.bpf"), "<operationlist>");
@@ -294,13 +311,28 @@ final class BmfSwingNodePublishTest {
         String script = plan.files.get(BmfSwingNodePlan.scriptPath(plan.request, "delete.sql"));
         List<String> statements = script.lines().filter(line -> line.startsWith("DELETE FROM "))
                 .collect(java.util.stream.Collectors.toList());
-        assertEquals("每条注册记录对应一条删除语句", plan.rows.size(), statements.size());
-        for (int index = 0; index < statements.size(); index++) {
-            BmfSwingNodePlan.Row row = plan.rows.get(plan.rows.size() - 1 - index);
-            var key = row.columns.entrySet().iterator().next();
-            assertEquals("子记录先删，使用注册主键", "DELETE FROM " + row.table + " WHERE " + key.getKey()
-                    + " = '" + key.getValue() + "';", statements.get(index));
+        List<String> tables = new ArrayList<>();
+        java.util.Set<String> seen = new java.util.LinkedHashSet<>();
+        for (int index = plan.rows.size() - 1; index >= 0; index--) {
+            if (seen.add(plan.rows.get(index).table)) tables.add(plan.rows.get(index).table);
         }
+        assertEquals("按表去重：每张注册表仅一条删除语句", tables.size(), statements.size());
+        for (int index = 0; index < statements.size(); index++) {
+            String table = tables.get(index);
+            BmfSwingNodePlan.Row row = plan.rows.stream().filter(item -> item.table.equals(table))
+                    .findFirst().orElseThrow();
+            assertContains("按依赖逆序删除 " + table, statements.get(index), "DELETE FROM " + table + " WHERE ");
+            assertContains("按业务编码反查真实主键 " + table, statements.get(index),
+                    "IN (SELECT " + row.primaryKey + " FROM (SELECT " + row.primaryKey + " AS "
+                            + row.primaryKey + " FROM " + table + " WHERE ");
+        }
+        for (BmfSwingNodePlan.Row row : plan.rows) {
+            assertNotContains("删除脚本不得使用本地 OID：" + row.id, script, row.id);
+        }
+        assertContains("功能注册使用唯一功能编码", script, "funcode = ");
+        assertContains("查询模板按功能节点下钻", script,
+                "node_code = ");
+        assertContains("多语资源按模块和资源编码定位", script, "resmodule = ");
         String register = plan.files.get(BmfSwingNodePlan.scriptPath(plan.request, "register.sql"));
         assertNotContains("注册脚本独立", register, "DELETE FROM ");
         return script;
@@ -493,7 +525,9 @@ final class BmfSwingNodePublishTest {
             }
             FakeDatabase ok = new FakeDatabase("Oracle", 0, false);
             BmfSwingNodePublish.apply(plan, root, ok.connection(), false, true, new ArrayList<>(), progress());
-            assertEquals("执行删除与注册两组语句", plan.rows.size() * 2, ok.inserts.get());
+            int deleteStatements = (int) plan.rows.stream().map(row -> row.table).distinct().count();
+            assertEquals("重发按表清理旧注册，再逐条插入新注册",
+                    deleteStatements + plan.rows.size(), ok.inserts.get());
             assertEquals("文件和当前计划一致", plan.files.get("script/DEMO01/register.sql"), Files.readString(known));
             assertTrue("新注册提交", ok.committed.get());
         });

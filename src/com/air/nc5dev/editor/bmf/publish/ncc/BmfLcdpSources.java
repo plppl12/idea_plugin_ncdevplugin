@@ -152,7 +152,7 @@ public final class BmfLcdpSources {
 
     /** 主实体名转 Java 类名前缀：去掉 Java 标识符不允许的字符，首字母大写。 */
     public static String servicePrefix(BmfLcdpPlan plan) {
-        String raw = plan.head.name;
+        String raw = plan.head.area();
         String cleaned = raw == null ? "" : raw.replaceAll("[^A-Za-z0-9_$]", "");
         if (cleaned.isEmpty()) {
             String vo = plan.head.voClass();
@@ -172,11 +172,16 @@ public final class BmfLcdpSources {
         return servicePrefix(plan) + "CoreServiceImpl";
     }
 
-    public static String coreServiceImplementationFqn(BmfLcdpPlan plan) {
+    /** 官方 AbstractServiceProvider#genPackageName()：服务端实现类固定落在 nc.impl.模块.组件.主实体。 */
+    public static String serviceImplPackage(BmfLcdpPlan plan) {
         String module = lowerAscii(plan.settings.module(), "nccloud");
         String component = lowerAscii(plan.componentName, plan.settings.code());
-        String entity = lowerAscii(plan.head.name, "head");
-        return "nc.impl." + module + "." + component + "." + entity + "." + coreServiceImpl(plan);
+        String entity = lowerAscii(plan.head.area(), "head");
+        return "nc.impl." + module + "." + component + "." + entity;
+    }
+
+    public static String coreServiceImplementationFqn(BmfLcdpPlan plan) {
+        return serviceImplPackage(plan) + "." + coreServiceImpl(plan);
     }
 
     public static String importServiceClass(BmfLcdpPlan plan) {
@@ -193,7 +198,7 @@ public final class BmfLcdpSources {
 
     private static void generateUpm(BmfLcdpPlan plan) {
         String component = lowerAscii(plan.componentName, plan.settings.code());
-        String entity = lowerAscii(plan.head.name, "head");
+        String entity = lowerAscii(plan.head.area(), "head");
         StringBuilder xml = new StringBuilder();
         xml.append("<?xml version=\"1.0\" encoding=\"gb2312\"?>\n");
         xml.append("<module name=\"").append(plan.settings.module()).append("\">\n");
@@ -221,6 +226,13 @@ public final class BmfLcdpSources {
         var target = extension ? plan.extensions : plan.files;
         target.put("src/client/" + pkg.replace('.', '/') + "/" + type + ".java",
                 BmfLcdpTemplates.render(BmfLcdpTemplates.folder(plan), "java-file.java", Map.of("packageName", pkg, "source", source)));
+    }
+
+    public static void privateJavaFile(BmfLcdpPlan plan, String type, String source) {
+        String pkg = serviceImplPackage(plan);
+        plan.files.put("src/private/" + pkg.replace('.', '/') + "/" + type + ".java",
+                BmfLcdpTemplates.render(BmfLcdpTemplates.folder(plan), "java-file.java",
+                        Map.of("packageName", pkg, "source", source)));
     }
 
     public static void publicJavaFile(BmfLcdpPlan plan, String type, String source) {

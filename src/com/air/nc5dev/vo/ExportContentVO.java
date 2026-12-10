@@ -69,6 +69,12 @@ public class ExportContentVO {
 
     public ProgressIndicator indicator;
     /**
+     * 导出日志接收器：由步骤进度窗注入，避免日志只出现在 IDEA 右下角状态栏。
+     * 不参与配置序列化。
+     */
+    @com.alibaba.fastjson.annotation.JSONField(serialize = false, deserialize = false)
+    public transient java.util.function.Consumer<String> logSink;
+    /**
      * 是否sql文本去重
      */
     public boolean filtersql = true;
@@ -131,6 +137,17 @@ public class ExportContentVO {
      * 是否导出的原始补丁文件夹打包成zip
      */
     public boolean zip = true;
+    /**
+     * 是否一次导出拆成「前端」「后端」两个独立补丁包。
+     * 前端包只包含 hotwebs/nccloud/resources，后端包包含其余全部内容。
+     */
+    public boolean splitFrontBackend = false;
+    /** 拆分导出当前阶段：frontend / backend；不写入配置文件。 */
+    @com.alibaba.fastjson.annotation.JSONField(serialize = false, deserialize = false)
+    public transient String splitPass;
+    /** 拆分导出已自行处理 ZIP 与目录清理，调用方不要重复打包。 */
+    @com.alibaba.fastjson.annotation.JSONField(serialize = false, deserialize = false)
+    public transient boolean splitManaged;
     /**
      * 是否打包zip后删除导出的原始补丁文件夹
      */

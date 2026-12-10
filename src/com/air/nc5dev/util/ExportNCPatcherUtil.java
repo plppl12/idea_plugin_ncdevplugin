@@ -9,6 +9,7 @@ import java.util.function.Consumer;
 
 import cn.hutool.core.io.FileUtil;
 import cn.hutool.core.util.StrUtil;
+import cn.hutool.core.util.ZipUtil;
 import cn.hutool.crypto.digest.MD5;
 import com.air.nc5dev.enums.NcVersionEnum;
 import com.air.nc5dev.util.exportpatcher.beforafter.HotwebsModuleClassBeforRule;
@@ -88,6 +89,30 @@ public class ExportNCPatcherUtil {
     private static final Random RANDOM = new Random();
     public static String javapCommandPath = null;
 
+    /**
+     * 导出过程中的用户可读日志：优先写入步骤进度窗；没有进度窗时仍写 IDEA 状态栏。
+     */
+    private static void log(ExportContentVO options, String message) {
+        if (message == null || message.isEmpty()) return;
+        java.util.function.Consumer<String> sink = options == null ? null : options.logSink;
+        if (sink == null) {
+            LogUtil.infoAndHide(message);
+            return;
+        }
+        try {
+            sink.accept(message);
+        } catch (Throwable ignored) {
+            LogUtil.infoAndHide(message);
+        }
+    }
+
+    /** 导出异常日志：同时写入步骤进度窗和插件日志文件。 */
+    private static void logError(ExportContentVO options, String message, Throwable error) {
+        String detail = message + (error == null ? "" : "：" + error.getMessage());
+        log(options, detail);
+        LogUtil.error(message, error);
+    }
+
     public static void saveConfig(Project pro, ExportContentVO contentVO) {
         try {
             ExportContentVO c = contentVO;
@@ -130,6 +155,14 @@ public class ExportNCPatcherUtil {
      * @Param [outPath, project] 输出文件夹，项目对象
      */
     public static final void export(@NotNull ExportContentVO contentVO) {
+        if (contentVO.isSplitFrontBackend()) {
+            exportSplit(contentVO, null, java.util.Collections.emptySet());
+            return;
+        }
+        exportOnce(contentVO);
+    }
+
+    private static void exportOnce(@NotNull ExportContentVO contentVO) {
         collectExportFiles(contentVO);
         IOutPutFile copy = new SimpleCopyOutPutFileImpl();
         for (FileContentVO file : contentVO.getOutFiles()) {
@@ -140,6 +173,119 @@ public class ExportNCPatcherUtil {
         }
         packageModuleJars(contentVO);
         finishExport(contentVO);
+    }
+
+    /**
+     * 前后端独立补丁：同一批导出项跑两遍，前端只保留 hotwebs/nccloud/resources，
+     * 后端关闭前端资源与前端构建，其余导出项保持用户勾选。
+     */
+    private static void exportSplit(@NotNull ExportContentVO options, Map<String, String> selection,
+                                    Set<String> predicted) {
+        File originalOut = new File(options.outPath).getAbsoluteFile();
+        File parent = originalOut.getParentFile();
+        String moduleFolder = originalOut.getName();
+        String patchName = StrUtil.isNotBlank(options.name) ? options.name : moduleFolder;
+        patchName = patchName.replaceAll("[\\\\/:*?\"<>|]", "_");
+
+        boolean oldSql = options.exportSql;
+        boolean oldResources = options.exportResources;
+        boolean oldReNpm = options.reNpmBuild;
+        boolean oldModules = options.exportModules;
+        boolean oldClient = options.exportHotwebsClass;
+        boolean oldUpm = options.exportModuleMeteinfo;
+        boolean oldModuleResources = options.exportModuleResources;
+        boolean oldModuleLib = options.exportModuleLib;
+        boolean oldMetadata = options.exportModuleMetadata;
+        boolean oldObfuscate = options.reWriteSourceFile;
+        String originalOutPath = options.outPath;
+        options.splitManaged = true;
+
+        try {
+            for (boolean frontend : new boolean[]{true, false}) {
+                options.indicator.checkCanceled();
+                options.splitPass = frontend ? "frontend" : "backend";
+                applySplitFlags(options, frontend, oldSql, oldResources, oldReNpm, oldModules, oldClient,
+                        oldUpm, oldModuleResources, oldModuleLib, oldMetadata, oldObfuscate);
+
+                File passRoot = new File(parent, patchName + (frontend ? "-前端" : "-后端"));
+                if (passRoot.exists()) FileUtil.del(passRoot);
+                File passOut = new File(passRoot, moduleFolder);
+                options.outPath = passOut.getPath();
+                options.indicator.setText(frontend ? "生成前端独立补丁包..." : "生成后端独立补丁包...");
+
+                Map<String, String> passSelection = splitSelection(selection, frontend);
+                Set<String> passPredicted = frontend ? predicted : java.util.Collections.emptySet();
+                if (passSelection == null) {
+                    exportOnce(options);
+                } else {
+                    exportSelectedOnce(options, passSelection, passPredicted);
+                }
+
+                if (options.zip) {
+                    options.indicator.setText("压缩补丁 " + passRoot.getName() + ".zip");
+                    File zip = ZipUtil.zip(passRoot);
+                    log(options, "拆分补丁生成：" + zip.getPath());
+                }
+                if (options.deleteDir && passRoot.exists()) FileUtil.del(passRoot);
+            }
+        } catch (IOException error) {
+            throw new java.io.UncheckedIOException("拆分补丁导出失败", error);
+        } finally {
+            options.outPath = originalOutPath;
+            options.splitPass = null;
+            options.exportSql = oldSql;
+            options.exportResources = oldResources;
+            options.reNpmBuild = oldReNpm;
+            options.exportModules = oldModules;
+            options.exportHotwebsClass = oldClient;
+            options.exportModuleMeteinfo = oldUpm;
+            options.exportModuleResources = oldModuleResources;
+            options.exportModuleLib = oldModuleLib;
+            options.exportModuleMetadata = oldMetadata;
+            options.reWriteSourceFile = oldObfuscate;
+            options.getOutFiles().clear();
+        }
+    }
+
+    private static void applySplitFlags(ExportContentVO options, boolean frontend, boolean oldSql,
+                                        boolean oldResources, boolean oldReNpm, boolean oldModules,
+                                        boolean oldClient, boolean oldUpm, boolean oldModuleResources,
+                                        boolean oldModuleLib, boolean oldMetadata, boolean oldObfuscate) {
+        if (frontend) {
+            options.exportSql = false;
+            options.exportResources = true;
+            options.reNpmBuild = oldReNpm;
+            options.exportModules = false;
+            options.exportHotwebsClass = false;
+            options.exportModuleMeteinfo = false;
+            options.exportModuleResources = false;
+            options.exportModuleLib = false;
+            options.exportModuleMetadata = false;
+            options.reWriteSourceFile = false;
+        } else {
+            options.exportSql = oldSql;
+            options.exportResources = false;
+            options.reNpmBuild = false;
+            options.exportModules = oldModules;
+            options.exportHotwebsClass = oldClient;
+            options.exportModuleMeteinfo = oldUpm;
+            options.exportModuleResources = oldModuleResources;
+            options.exportModuleLib = oldModuleLib;
+            options.exportModuleMetadata = oldMetadata;
+            options.reWriteSourceFile = oldObfuscate;
+        }
+    }
+
+    private static Map<String, String> splitSelection(Map<String, String> selection, boolean frontend) {
+        if (selection == null) return null;
+        Map<String, String> result = new LinkedHashMap<>();
+        for (Map.Entry<String, String> entry : selection.entrySet()) {
+            String path = entry.getKey().replace('\\', '/');
+            boolean isFrontend = path.startsWith("hotwebs/nccloud/resources/")
+                    || path.startsWith("replacement/hotwebs/nccloud/resources/");
+            if (isFrontend == frontend) result.put(entry.getKey(), entry.getValue());
+        }
+        return result;
     }
 
     private static void finishExport(ExportContentVO contentVO) {
@@ -226,7 +372,7 @@ public class ExportNCPatcherUtil {
                 HotwebsBuildPreview.outputs(root, options.getNpmRunCommand(), options.indicator::checkCanceled)
                         .forEach((name, source) -> predicted.put(path + "/" + name, source));
             } catch (IOException | IllegalArgumentException | com.alibaba.fastjson.JSONException e) {
-                LogUtil.infoAndHide("读取前端构建配置失败：" + e.getMessage());
+                log(options, "读取前端构建配置失败：" + e.getMessage());
             }
             // 重建时用稳定的入口名替代旧哈希。 Use stable entry names instead of stale hashes when rebuilding.
             frontend.removeIf(row -> predicted.containsKey(row.path)
@@ -305,6 +451,15 @@ public class ExportNCPatcherUtil {
 
     public static void exportSelected(ExportContentVO options, Map<String, String> selection,
                                       Set<String> predicted) throws IOException {
+        if (options.isSplitFrontBackend()) {
+            exportSplit(options, selection, predicted);
+            return;
+        }
+        exportSelectedOnce(options, selection, predicted);
+    }
+
+    private static void exportSelectedOnce(ExportContentVO options, Map<String, String> selection,
+                                           Set<String> predicted) throws IOException {
         // 重新解析同一批路径，确认构建后源文件仍然匹配，再执行任何补丁写入。
         // Resolve the same destinations again and validate the selected sources before writing any files.
         options.getOutFiles().clear();
@@ -444,6 +599,10 @@ public class ExportNCPatcherUtil {
      * @param writeComment 是否把混淆注释内容写到文件末尾
      */
     public static void reWriteSourceFile(File f, int percent, boolean writeComment) {
+        reWriteSourceFile(f, percent, writeComment, null);
+    }
+
+    private static void reWriteSourceFile(File f, int percent, boolean writeComment, ExportContentVO options) {
         if (f == null || !f.exists()) {
             return;
         }
@@ -454,7 +613,7 @@ public class ExportNCPatcherUtil {
                 return;
             }
             for (File f1 : children) {
-                reWriteSourceFile(f1, percent, writeComment);
+                reWriteSourceFile(f1, percent, writeComment, options);
             }
             return;
         }
@@ -480,7 +639,7 @@ public class ExportNCPatcherUtil {
                         , com.air.nc5dev.util.CollUtil.toList(".java", ".js")
                         , txt -> obfuscateText(txt, percent, comment));
             } catch (Throwable e) {
-                LogUtil.error("混淆源码文件失败:" + f.getPath(), e);
+                logError(options, "混淆源码文件失败:" + f.getPath(), e);
             }
         } else {
             try {
@@ -488,7 +647,7 @@ public class ExportNCPatcherUtil {
                 SourceEncodingUtil.Text origin = SourceEncodingUtil.read(f);
                 SourceEncodingUtil.write(f, origin, obfuscateText(origin.text(), percent, comment));
             } catch (Throwable e) {
-                LogUtil.error("混淆源码文件失败:" + f.getPath(), e);
+                logError(options, "混淆源码文件失败:" + f.getPath(), e);
             }
         }
     }
@@ -627,7 +786,7 @@ public class ExportNCPatcherUtil {
             if (!f.exists()) {
                 continue;
             }
-            reWriteSourceFile(f, percent, writeComment);
+            reWriteSourceFile(f, percent, writeComment, contentVO);
         }
 
         for (String java : jss) {
@@ -635,7 +794,7 @@ public class ExportNCPatcherUtil {
             if (!f.exists()) {
                 continue;
             }
-            reWriteSourceFile(f, percent, writeComment);
+            reWriteSourceFile(f, percent, writeComment, contentVO);
         }
     }
 
@@ -660,10 +819,10 @@ public class ExportNCPatcherUtil {
         File installpatch = new File(base, "installpatch.xml");*/
 
         if (!patcherDir.isDirectory()) {
-            LogUtil.error(String.format("转换成云管家补丁格式出错: 路径不存在: %s , orginDir: %s"
+            logError(contentVO, String.format("转换成云管家补丁格式出错: 路径不存在: %s , orginDir: %s"
                     , patcherDir.getPath()
                     , orginDir.getParent()
-            ));
+            ), null);
             return;
         }
 
@@ -692,7 +851,7 @@ public class ExportNCPatcherUtil {
         } catch (Throwable e) {
             e.printStackTrace();
             e.printStackTrace();
-            LogUtil.error("转换成云管家补丁格式出错:" + e.toString(), e);
+            logError(contentVO, "转换成云管家补丁格式出错:" + e.toString(), e);
         }
 
         try {
@@ -1004,7 +1163,7 @@ public class ExportNCPatcherUtil {
             try {
                 IoUtil.makeDirs(resources);
             } catch (Exception e) {
-                LogUtil.error(e.getMessage(), e);
+                logError(contentVO, e.getMessage(), e);
                 e.printStackTrace();
             }
         }
@@ -1029,7 +1188,7 @@ public class ExportNCPatcherUtil {
         File exportDirF = new File(exportDir);
         File[] fs = new File[]{new File(exportDir, module.getConfigName())};
         if (fs == null) {
-            LogUtil.infoAndHide(exportDir + " 文件夹为空，不执行 processNCCPatchersWhenFinash !");
+            log(contentVO, exportDir + " 文件夹为空，不执行 processNCCPatchersWhenFinash !");
             fs = new File[0];
         }
 

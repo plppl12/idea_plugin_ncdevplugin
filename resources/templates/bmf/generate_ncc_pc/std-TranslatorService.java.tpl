@@ -1,4 +1,4 @@
-/*[- 官方 java/priv/[(${translatorServiceClass})].ftl 的导入导出翻译类骨架。 -]*/package [(${packageName})];
+/*[- 官方 java/priv/[(${translatorServiceClass})].ftl 的导入导出翻译类骨架。 -]*/package [(${implPackage})];
 
 import nc.ui.bd.ref.AbstractRefModel;
 import nc.vo.pfxx.exception.PfxxException;
